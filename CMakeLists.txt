@@ -29,14 +29,14 @@ if(MSVC)
     target_compile_options(minhook PRIVATE /W0 /utf-8)
 endif()
 
-# Dear ImGui v1.91.8 static library (Win32 + DirectX 11 MVP backend).
-# DX12 backend files are staged in third_party/imgui/backends as optional Phase 2.
+# Dear ImGui v1.91.8 static library (Win32 + DirectX 12 and DirectX 11 backends).
 add_library(imgui STATIC
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
     third_party/imgui/imgui_tables.cpp
     third_party/imgui/imgui_widgets.cpp
     third_party/imgui/backends/imgui_impl_win32.cpp
+    third_party/imgui/backends/imgui_impl_dx12.cpp
     third_party/imgui/backends/imgui_impl_dx11.cpp
 )
 
@@ -49,7 +49,7 @@ if(MSVC)
     target_compile_options(imgui PRIVATE /W0 /utf-8)
 endif()
 
-# SmoothGas plugin sources (Steps 1-5 complete; DX11 MVP backend).
+# SmoothGas plugin sources (DX12 primary with DX11 fallback).
 set(SMOOTHGAS_SOURCES
     src/dllmain.cpp
     src/config.cpp
@@ -111,6 +111,7 @@ if(MSVC)
     target_link_libraries(SmoothGas PRIVATE
         kernel32
         user32
+        d3d12
         d3d11
         dxgi
         dwmapi
