@@ -1,0 +1,89 @@
+name: Build and Release SmoothGas
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-x64:
+    name: Build SmoothGas.asi (Windows x64)
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure CMake (Visual Studio 2022 x64)
+        shell: pwsh
+        run: cmake -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build Release
+        shell: pwsh
+        run: cmake --build build --config Release --parallel
+
+      - name: Package release archive
+        id: package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $asiPath = "build/Release/SmoothGas.asi"
+          if (-not (Test-Path $asiPath)) {
+            throw "Expected output binary not found: $asiPath"
+          }
+
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF_NAME
+          } else {
+            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+            $version = "dev-$shortSha"
+          }
+
+          $isPrerelease = $version -match "-(alpha|beta|rc)"
+          $zipName = "SmoothGas-$version-win-x64.zip"
+
+          $stageDir = "dist"
+          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+          New-Item -ItemType Directory -Path $stageDir | Out-Null
+
+          Copy-Item $asiPath "$stageDir/SmoothGas.asi"
+          Copy-Item "config/SmoothGas.ini" "$stageDir/SmoothGas.ini"
+          Copy-Item "README.md" "$stageDir/README.md"
+          Copy-Item "LICENSE" "$stageDir/LICENSE"
+
+          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipName -Force
+
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+          "is_prerelease=$($isPrerelease.ToString().ToLower())" >> $env:GITHUB_OUTPUT
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmoothGas-${{ steps.package.outputs.version }}-win-x64
+          path: |
+            build/Release/SmoothGas.asi
+            ${{ steps.package.outputs.zip_name }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: SmoothGas ${{ github.ref_name }}
+          prerelease: ${{ steps.package.outputs.is_prerelease }}
+          generate_release_notes: true
+          files: |
+            ${{ steps.package.outputs.zip_name }}
+            build/Release/SmoothGas.asi

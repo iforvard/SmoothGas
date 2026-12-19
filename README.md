@@ -1,0 +1,123 @@
+# SmoothGas ASI Mod
+
+SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog throttle emulation, cruise-control tap gestures, an in-game Dear ImGui trainer menu, and a customizable throttle HUD overlay for digital triggers and keyboard acceleration.
+
+## Key Features
+
+- **Zero Memory Offsets**: Operates strictly as an OS-level input pre-processing adapter by intercepting XInput (`XInputGetState` / `XInputGetStateEx`) and DirectX 11 `IDXGISwapChain` APIs (`Present` / `ResizeBuffers`). No static or dynamic game-memory signatures or pointers are used.
+- **Digital-to-Analog Throttle Pipeline**:
+  - **Coast & Catch-up (Default)**: Smooth throttle ramp-up on press; outputs `0` on release for natural coasting while decaying an internal register so re-engaging throttle resumes seamlessly.
+  - **Linear Smooth**: Ramps up and drops down synchronously with throttle release.
+  - **Bypass**: Direct 1:1 raw trigger passthrough.
+- **Multi-Source Input Aggregation**:
+  - Supports **Gamepad RT Only**, **Keyboard Only**, or **Hybrid (Both)**.
+  - Configurable primary (`W`), optional secondary (`Up Arrow`), and brake/cancel (`S`) virtual keys via interactive Key-Pickers.
+- **Tap-Gesture Cruise Control & Safety**:
+  - **Double-Tap (`LOCK`)**: Instant current-throttle lock (default `<= 280 ms`).
+  - **Triple-Tap (`PRESET [N]`)**: Seamless upgrade within `DebounceConfirmationMs` (default `220 ms`) to editable preset levels (`64, 128, 192, 255` = `25% / 50% / 75% / 100%`).
+  - **Top-Priority Brake Rule**: Pressing brake (`LT > TriggerThreshold` or bound brake key) always cancels cruise control and resets throttle to `0` unconditionally.
+  - **Focus-Loss Failsafe**: `WM_KILLFOCUS` and inactive `WM_ACTIVATE` immediately disengage cruise control and zero throttle.
+  - **Emergency Disengage / Kill-Switch**: Hotkey (default `Esc`) and menu button for instant reset.
+  - **Delta-Time Clamping**: Clamps `delta_t <= 0.05s` (50 ms) to avoid sudden surges after frame spikes or pauses.
+- **Render Hook Fault Tolerance (DX11 MVP)**:
+  - Prioritizes DirectX 11 `IDXGISwapChain` hooking via the Dummy Device pattern (DirectX 12 backend files are staged under `third_party/imgui/backends/` as an optional Phase 2 enhancement).
+  - If DXGI hooking fails or encounters an incompatible SwapChain/overlay, the plugin logs `WARN: Render hook bypassed. Input processing active.` and continues throttle emulation uninterrupted.
+- **4 Customizable HUD Overlay Skins**:
+  - `Linear Bar` (rounded bar with white preset tick markers at 40% opacity)
+  - `Dial Gauge` (270 deg sweep, `135°` to `405°`, trigonometric needle)
+  - `Rally Arc` (24 independent segments with `2°` gaps, `1.5 Hz` pulse in `LOCK`)
+  - `Minimal Badge` (compact translucent value + English status badge)
+  - Drag-and-drop repositioning while the trainer menu is open (auto-saves position to `SmoothGas.ini`).
+
+## Installation (Pre-built GitHub Release)
+
+The easiest way to use SmoothGas is to download a pre-built release package (built automatically via GitHub Actions on Windows x64):
+
+1. Open the repository's **Releases** page on GitHub and download the latest `SmoothGas-<version>-win-x64.zip` archive.
+2. Extract the archive. It contains:
+   - `SmoothGas.asi` — the compiled plugin binary
+   - `SmoothGas.ini` — default configuration file (optional)
+   - `README.md` and `LICENSE`
+3. Copy `SmoothGas.asi` into your GTA VI VODKA launcher `mods/` directory.
+4. *(Optional)* Copy `SmoothGas.ini` into the same `mods/` directory. If omitted, SmoothGas auto-generates a default `SmoothGas.ini` on first launch.
+5. Launch the game and press **`F8`** to open the in-game trainer menu. Check `SmoothGas.log` in the `mods/` directory for startup diagnostics.
+
+## Build From Source (Windows x64)
+
+### Requirements
+
+- **OS**: Windows 11 / Windows 10 (x64)
+- **Toolchain**: Visual Studio 2022 (`MSVC v143` toolset, Desktop development with C++)
+- **CMake**: 3.24 or newer
+- **Runtime**: Statically linked CRT (`/MT` Release, `/MTd` Debug) — no extra VC++ redistributable required
+
+### Build Steps
+
+From a **Developer PowerShell for VS 2022** or standard terminal in the repository root:
+
+```powershell
+cmake -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+```
+
+The compiled plugin is written to:
+
+```text
+build/Release/SmoothGas.asi
+```
+
+Copy `build/Release/SmoothGas.asi` (and optionally `config/SmoothGas.ini`) into your VODKA launcher `mods/` directory.
+
+## Default Controls & Hotkeys
+
+| Action | Default Binding | Notes |
+| :--- | :--- | :--- |
+| Toggle Trainer Menu | `F8` (`0x77`) | Configurable `F1`–`F12` in menu or `SmoothGas.ini` |
+| Primary Throttle | `W` (`0x57`) / Gamepad `RT` | Editable via Key-Picker |
+| Secondary Throttle | `Up Arrow` (`0x26`) | Optional (`0x00` disables) |
+| Brake / Cancel | `S` (`0x53`) / Gamepad `LT` | Always cancels active cruise and zeroes throttle |
+| Emergency Disengage | `Esc` (`0x1B`) | Kill-switch hotkey (`0x00` disables) |
+| Double-Tap Throttle | `<= 280 ms` | Engages `LOCK` (current throttle cruise) |
+| Triple-Tap Throttle | `+<= 220 ms` | Upgrades to `PRESET [N]` cruise levels |
+
+## Repository Structure
+
+```text
+SmoothGas/
+├── CMakeLists.txt
+├── README.md
+├── .gitignore
+├── config/
+│   └── SmoothGas.ini
+├── third_party/
+│   ├── minhook/              # MinHook v1.3.3 (x64 HDE64)
+│   ├── imgui/                # Dear ImGui v1.91.8 (Win32 + DX11 MVP; DX12 staged)
+│   └── simpleini/            # SimpleIni v4.28 header-only
+└── src/
+    ├── dllmain.cpp           # Safe DllMain, worker thread, logging, lifecycle
+    ├── config.{h,cpp}        # Thread-safe SimpleIni config manager
+    ├── gas_logic.{h,cpp}     # Throttle state machine & tap gestures
+    ├── input_hook.{h,cpp}    # Dynamic XInputGetState / XInputGetStateEx hooks
+    ├── render_hook.{h,cpp}   # Fail-safe DX11 IDXGISwapChain hook & ImGui host
+    ├── trainer_menu.{h,cpp}  # English ImGui trainer menu & WndProc isolation
+    └── overlay_skins.{h,cpp} # 4 HUD indicator skins + drag-and-drop
+```
+
+## Configuration
+
+All settings are stored in `SmoothGas.ini` next to `SmoothGas.asi` across five sections:
+
+- `[General]` — mode, input source, primary/secondary gas keys, brake key, trigger threshold
+- `[Speed]` — ramp up, coast fall, release drop speeds, max gas clamp
+- `[TapGestures]` — double/triple-tap toggles, time windows, debounce, preset levels, behavior
+- `[Overlay]` — visibility, skin (`0..3`), position `(X, Y)`, scale, alpha, units (`RAW` / `%`)
+- `[Hotkeys]` — menu toggle key (`F1`–`F12`), emergency disengage kill-switch key
+
+Changes made in the in-game trainer menu take effect immediately and can be saved via **Save Config (SmoothGas.ini)**. Dragging the HUD overlay while the menu is open automatically saves the updated position on release.
+
+## License & Third-Party Notices
+
+- **SmoothGas** — MIT License (see `LICENSE`).
+- **MinHook v1.3.3** — see `third_party/minhook/LICENSE.txt`.
+- **Dear ImGui v1.91.8** — see `third_party/imgui/LICENSE.txt`.
+- **SimpleIni v4.28** — MIT License (header notice in `third_party/simpleini/SimpleIni.h`).

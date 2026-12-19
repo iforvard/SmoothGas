@@ -1,0 +1,51 @@
+# Build outputs
+build/
+out/
+bin/
+obj/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+Makefile
+*.ninja
+.ninja_*
+
+# Visual Studio / MSVC artifacts
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.suo
+*.user
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.VC.opendb
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.obj
+*.idb
+*.ipdb
+*.iobj
+
+# Plugin binaries and runtime logs
+*.asi
+*.dll
+*.log
+/SmoothGas.ini
+
+# Local agent specification (kept out of public repository)
+SmoothGas ASI Mod — Specification for Antigravity (EN).md
+
+# Editor / OS metadata
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*.bak
