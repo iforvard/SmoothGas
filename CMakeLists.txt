@@ -29,7 +29,7 @@ if(MSVC)
     target_compile_options(minhook PRIVATE /W0 /utf-8)
 endif()
 
-# Dear ImGui v1.91.8 static library (Win32 + DirectX 12 and DirectX 11 backends).
+# Dear ImGui v1.91.8 static library (Win32 + DirectX 12 backend).
 add_library(imgui STATIC
     third_party/imgui/imgui.cpp
     third_party/imgui/imgui_draw.cpp
@@ -37,7 +37,6 @@ add_library(imgui STATIC
     third_party/imgui/imgui_widgets.cpp
     third_party/imgui/backends/imgui_impl_win32.cpp
     third_party/imgui/backends/imgui_impl_dx12.cpp
-    third_party/imgui/backends/imgui_impl_dx11.cpp
 )
 
 target_include_directories(imgui PUBLIC
@@ -49,7 +48,7 @@ if(MSVC)
     target_compile_options(imgui PRIVATE /W0 /utf-8)
 endif()
 
-# SmoothGas plugin sources (DX12 primary with DX11 fallback).
+# SmoothGas plugin sources (DirectX 12 render backend).
 set(SMOOTHGAS_SOURCES
     src/dllmain.cpp
     src/config.cpp
@@ -112,7 +111,6 @@ if(MSVC)
         kernel32
         user32
         d3d12
-        d3d11
         dxgi
         dwmapi
     )

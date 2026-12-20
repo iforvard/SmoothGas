@@ -4,7 +4,7 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
 
 ## Key Features
 
-- **Zero Memory Offsets**: Operates strictly as an OS-level input pre-processing adapter by intercepting XInput (`XInputGetState` / `XInputGetStateEx`) and DirectX 11 `IDXGISwapChain` APIs (`Present` / `ResizeBuffers`). No static or dynamic game-memory signatures or pointers are used.
+- **Zero Memory Offsets**: Operates strictly as an OS-level input pre-processing adapter by intercepting XInput (`XInputGetState` / `XInputGetStateEx`) and DirectX 12 `IDXGISwapChain` APIs (`Present` / `ResizeBuffers`). No static or dynamic game-memory signatures or pointers are used.
 - **Digital-to-Analog Throttle Pipeline**:
   - **Coast & Catch-up (Default)**: Smooth throttle ramp-up on press; outputs `0` on release for natural coasting while decaying an internal register so re-engaging throttle resumes seamlessly.
   - **Linear Smooth**: Ramps up and drops down synchronously with throttle release.
@@ -19,8 +19,8 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
   - **Focus-Loss Failsafe**: `WM_KILLFOCUS` and inactive `WM_ACTIVATE` immediately disengage cruise control and zero throttle.
   - **Emergency Disengage / Kill-Switch**: Hotkey (default `Esc`) and menu button for instant reset.
   - **Delta-Time Clamping**: Clamps `delta_t <= 0.05s` (50 ms) to avoid sudden surges after frame spikes or pauses.
-- **Render Hook Fault Tolerance (DX11 MVP)**:
-  - Prioritizes DirectX 11 `IDXGISwapChain` hooking via the Dummy Device pattern (DirectX 12 backend files are staged under `third_party/imgui/backends/` as an optional Phase 2 enhancement).
+- **Render Hook Fault Tolerance (DX12)**:
+  - Hooks DirectX 12 `IDXGISwapChain` via the Dummy Device pattern with the official Dear ImGui DirectX 12 backend.
   - If DXGI hooking fails or encounters an incompatible SwapChain/overlay, the plugin logs `WARN: Render hook bypassed. Input processing active.` and continues throttle emulation uninterrupted.
 - **4 Customizable HUD Overlay Skins**:
   - `Linear Bar` (rounded bar with white preset tick markers at 40% opacity)
@@ -91,14 +91,14 @@ SmoothGas/
 │   └── SmoothGas.ini
 ├── third_party/
 │   ├── minhook/              # MinHook v1.3.3 (x64 HDE64)
-│   ├── imgui/                # Dear ImGui v1.91.8 (Win32 + DX11 MVP; DX12 staged)
+│   ├── imgui/                # Dear ImGui v1.91.8 (Win32 + DX12 backend)
 │   └── simpleini/            # SimpleIni v4.28 header-only
 └── src/
     ├── dllmain.cpp           # Safe DllMain, worker thread, logging, lifecycle
     ├── config.{h,cpp}        # Thread-safe SimpleIni config manager
     ├── gas_logic.{h,cpp}     # Throttle state machine & tap gestures
     ├── input_hook.{h,cpp}    # Dynamic XInputGetState / XInputGetStateEx hooks
-    ├── render_hook.{h,cpp}   # Fail-safe DX11 IDXGISwapChain hook & ImGui host
+    ├── render_hook.{h,cpp}   # Fail-safe DX12 IDXGISwapChain hook & ImGui host
     ├── trainer_menu.{h,cpp}  # English ImGui trainer menu & WndProc isolation
     └── overlay_skins.{h,cpp} # 4 HUD indicator skins + drag-and-drop
 ```

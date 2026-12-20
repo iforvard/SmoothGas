@@ -169,7 +169,7 @@ DWORD WINAPI InitThread(LPVOID lpParam) {
         }
     );
 
-    // Step 3: Initialize DX11 SwapChain render hook and Dear ImGui (fail-safe).
+    // Step 3: Initialize DX12 SwapChain render hook and Dear ImGui (fail-safe).
     // Any failure bypasses only the render layer while input processing remains active.
     (void)SmoothGas::RenderHook::Initialize(
         [](const char* level, const std::string& message) {

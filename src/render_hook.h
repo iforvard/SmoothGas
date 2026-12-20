@@ -18,10 +18,9 @@ using LogCallback =
 using RenderCallback = std::function<void()>;
 using WindowReadyCallback = std::function<void(HWND gameWindow)>;
 
-// Initializes the DX12 IDXGISwapChain / ID3D12CommandQueue render hook
-// (with DX11 fallback) using the Dummy Device pattern and MinHook on
-// Present (vtable index 8), ResizeBuffers (vtable index 13), and
-// ExecuteCommandLists (vtable index 10).
+// Initializes the DX12-only IDXGISwapChain / ID3D12CommandQueue render hook
+// using the Dummy Device pattern and MinHook on Present (vtable index 8),
+// ResizeBuffers (vtable index 13), and ExecuteCommandLists (vtable index 10).
 //
 // Fail-safe guarantee: if initialization fails for any reason, the hook enters
 // bypassed mode, logs "WARN: Render hook bypassed. Input processing active.",
@@ -30,7 +29,7 @@ using WindowReadyCallback = std::function<void(HWND gameWindow)>;
 // Zero memory offsets: strictly uses COM vtable indices and documented APIs.
 bool Initialize(LogCallback logger = nullptr);
 
-// Disables hooks and releases ImGui/DX12/DX11 resources cleanly.
+// Disables hooks and releases ImGui/DX12 resources cleanly.
 void Shutdown();
 
 // Registers the callback executed once per frame between ImGui::NewFrame()
