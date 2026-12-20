@@ -91,6 +91,7 @@ UINT g_d3d12SrvNextSearch = 0;
 std::atomic<bool> g_loggedCapturedQueue{false};
 std::atomic<bool> g_loggedFirstDx12Present{false};
 std::atomic<bool> g_loggedFirstDx12Present1{false};
+std::atomic<bool> g_renderingDisabledForStabilityTest{true};
 
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_imguiReady{false};
@@ -776,6 +777,25 @@ void RenderImGuiFrameSafely(IDXGISwapChain *pSwapChain,
   }
 }
 
+void LogSkippedPresentOnce(IDXGISwapChain *pSwapChain,
+                           std::atomic<bool> &loggedFirstPresent,
+                           const char *entryPoint) {
+  if (loggedFirstPresent.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+
+  HWND hwnd = g_gameWindow.load(std::memory_order_acquire);
+  if (hwnd == nullptr && pSwapChain != nullptr) {
+    DXGI_SWAP_CHAIN_DESC desc{};
+    if (SUCCEEDED(pSwapChain->GetDesc(&desc))) {
+      hwnd = desc.OutputWindow;
+    }
+  }
+  LogMsg("INFO", std::string("First DX12 ") + entryPoint +
+                     " hit, HWND=" + FormatHwndHex(hwnd) +
+                     "; overlay rendering skipped for stability test.");
+}
+
 HRESULT STDMETHODCALLTYPE DetourPresent(IDXGISwapChain *pSwapChain,
                                         UINT syncInterval, UINT flags) {
   const FnPresent orig = g_origPresent;
@@ -785,7 +805,11 @@ HRESULT STDMETHODCALLTYPE DetourPresent(IDXGISwapChain *pSwapChain,
 
   if (!g_bypassed.load(std::memory_order_acquire) &&
       !g_shuttingDown.load(std::memory_order_acquire)) {
-    RenderImGuiFrameSafely(pSwapChain, g_loggedFirstDx12Present, "Present");
+    if (g_renderingDisabledForStabilityTest.load(std::memory_order_acquire)) {
+      LogSkippedPresentOnce(pSwapChain, g_loggedFirstDx12Present, "Present");
+    } else {
+      RenderImGuiFrameSafely(pSwapChain, g_loggedFirstDx12Present, "Present");
+    }
   }
 
   return orig(pSwapChain, syncInterval, flags);
@@ -799,8 +823,10 @@ HRESULT STDMETHODCALLTYPE DetourPresent1(
     return E_FAIL;
   }
 
-  if (!g_bypassed.load(std::memory_order_acquire) &&
-      !g_shuttingDown.load(std::memory_order_acquire)) {
+  if (g_renderingDisabledForStabilityTest.load(std::memory_order_acquire)) {
+    LogSkippedPresentOnce(pSwapChain, g_loggedFirstDx12Present1, "Present1");
+  } else if (!g_bypassed.load(std::memory_order_acquire) &&
+             !g_shuttingDown.load(std::memory_order_acquire)) {
     RenderImGuiFrameSafely(pSwapChain, g_loggedFirstDx12Present1, "Present1");
   }
 
