@@ -5,6 +5,8 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 project(SmoothGas VERSION 0.1.0 LANGUAGES C CXX)
 
+include(CTest)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -62,6 +64,7 @@ set(SMOOTHGAS_SOURCES
 set(SMOOTHGAS_HEADERS
     src/config.h
     src/gas_logic.h
+    src/gameinput_state.h
     src/input_hook.h
     src/render_hook.h
     src/trainer_menu.h
@@ -114,4 +117,15 @@ if(MSVC)
         dxgi
         dwmapi
     )
+endif()
+
+if(BUILD_TESTING)
+    add_executable(SmoothGasGasInputTests
+        src/gas_logic.cpp
+        tests/gas_input_tests.cpp
+    )
+    target_include_directories(SmoothGasGasInputTests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+    )
+    add_test(NAME SmoothGasGasInputTests COMMAND SmoothGasGasInputTests)
 endif()

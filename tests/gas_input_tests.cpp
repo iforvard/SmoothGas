@@ -1,0 +1,105 @@
+#include "gameinput_state.h"
+#include "gas_logic.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+
+namespace {
+
+void Require(bool condition, const char* message) {
+    if (!condition) {
+        std::cerr << "FAILED: " << message << '\n';
+        std::exit(EXIT_FAILURE);
+    }
+}
+
+SmoothGas::GasInputFrame Frame(uint8_t rightTrigger, bool gasKey = false) {
+    SmoothGas::GasInputFrame frame{};
+    frame.rawRightTrigger = rightTrigger;
+    frame.primaryGasKeyDown = gasKey;
+    return frame;
+}
+
+void TestRawGameInputToSmoothedState() {
+    using namespace SmoothGas;
+
+    ConfigData cfg{};
+    cfg.inputSource = InputSource::Hybrid;
+    cfg.mode = OperationMode::CoastAndCatchUp;
+
+    GameInputGamepadStateAbi state{
+        0x1234u, 0.2f, 1.0f, -0.5f, 0.75f, 0.25f, -1.0f
+    };
+    GasLogicStateMachine machine;
+    const uint8_t rawGas = GameInputTriggerToByte(state.rightTrigger);
+    const uint8_t output = machine.UpdateAt(Frame(rawGas), cfg, 0.05f, 50);
+    ApplyGasToGameInputState(state, output);
+
+    Require(rawGas == 255, "full GameInput trigger maps to the 0..255 input range");
+    Require(output == 13, "raw trigger is smoothed by the existing state machine");
+    Require(std::abs(state.rightTrigger - (13.0f / 255.0f)) < 0.00001f,
+            "smoothed byte is returned as a normalized GameInput trigger");
+    Require(state.buttons == 0x1234u && state.leftTrigger == 0.2f &&
+                state.leftThumbstickX == -0.5f && state.leftThumbstickY == 0.75f &&
+                state.rightThumbstickX == 0.25f && state.rightThumbstickY == -1.0f,
+            "only the right trigger is changed");
+
+    state.rightTrigger = 0.0f;
+    const uint8_t released = machine.UpdateAt(
+        Frame(GameInputTriggerToByte(state.rightTrigger)), cfg, 0.05f, 100);
+    ApplyGasToGameInputState(state, released);
+    Require(released == 0 && state.rightTrigger == 0.0f,
+            "CoastAndCatchUp sends zero to the game when the physical trigger is released");
+}
+
+void TestHybridKeyboardAndCruisePresetOutput() {
+    using namespace SmoothGas;
+
+    ConfigData cfg{};
+    cfg.inputSource = InputSource::Hybrid;
+    cfg.mode = OperationMode::CoastAndCatchUp;
+    cfg.presetLevels = {64, 128};
+    GasLogicStateMachine machine;
+    GameInputGamepadStateAbi state{};
+
+    const auto apply = [&](uint8_t rawTrigger, bool keyDown, float dt, int64_t now) {
+        const uint8_t output = machine.UpdateAt(Frame(rawTrigger, keyDown), cfg, dt, now);
+        ApplyGasToGameInputState(state, output);
+        return output;
+    };
+
+    Require(apply(0, true, 0.05f, 0) == 13,
+            "Hybrid input treats the configured keyboard throttle as gas");
+    (void)apply(0, false, 0.05f, 50);
+    const uint8_t locked = apply(0, true, 0.05f, 100);
+    Require(machine.GetCruiseState() == CruiseState::HoldLock && locked > 0,
+            "double-tap locks the current throttle output");
+    (void)apply(0, false, 0.01f, 125);
+    const uint8_t preset = apply(0, true, 0.01f, 150);
+    Require(machine.GetCruiseState() == CruiseState::TriplePreset && preset == 64,
+            "third tap selects and passes the configured first preset");
+    Require(std::abs(state.rightTrigger - (64.0f / 255.0f)) < 0.00001f,
+            "preset output reaches the GameInput state");
+}
+
+void TestGameInputTriggerConversionBounds() {
+    using namespace SmoothGas;
+
+    Require(GameInputTriggerToByte(0.5f) == 128, "normalized trigger conversion rounds to nearest byte");
+    Require(GameInputTriggerToByte(-1.0f) == 0, "negative trigger values clamp to zero");
+    Require(GameInputTriggerToByte(2.0f) == 255, "trigger values above one clamp to 255");
+    Require(GameInputTriggerToByte(std::numeric_limits<float>::quiet_NaN()) == 0,
+            "non-finite trigger values safely map to zero");
+}
+
+}  // namespace
+
+int main() {
+    TestRawGameInputToSmoothedState();
+    TestHybridKeyboardAndCruisePresetOutput();
+    TestGameInputTriggerConversionBounds();
+    std::cout << "Gas input tests passed.\n";
+    return EXIT_SUCCESS;
+}
