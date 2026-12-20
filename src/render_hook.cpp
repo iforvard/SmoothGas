@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <exception>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -48,10 +49,12 @@ struct Dx12FrameContext {
   ID3D12CommandAllocator *allocator = nullptr;
   ID3D12Resource *renderTarget = nullptr;
   D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle{};
+  UINT64 fenceValue = 0;
 };
 
 std::mutex g_callbackMutex;
 std::mutex g_renderMutex;
+std::mutex g_resizeMutex;
 
 LogCallback g_logger;
 RenderCallback g_renderCallback;
@@ -77,10 +80,13 @@ std::atomic<HWND> g_gameWindow{nullptr};
 
 // DX12 state
 ID3D12Device *g_d3d12Device = nullptr;
-std::atomic<ID3D12CommandQueue *> g_d3d12CommandQueue{nullptr};
+ID3D12CommandQueue *g_d3d12CommandQueue = nullptr;
 ID3D12DescriptorHeap *g_d3d12RtvHeap = nullptr;
 ID3D12DescriptorHeap *g_d3d12SrvHeap = nullptr;
 ID3D12GraphicsCommandList *g_d3d12CmdList = nullptr;
+ID3D12Fence *g_d3d12Fence = nullptr;
+HANDLE g_d3d12FenceEvent = nullptr;
+UINT64 g_d3d12NextFenceValue = 0;
 UINT g_d3d12RtvDescriptorSize = 0;
 UINT g_d3d12BufferCount = 0;
 DXGI_FORMAT g_d3d12BackBufferFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -89,14 +95,18 @@ std::vector<bool> g_d3d12SrvFreeIndices;
 UINT g_d3d12SrvNextSearch = 0;
 
 std::atomic<bool> g_loggedCapturedQueue{false};
+std::atomic<bool> g_loggedRejectedQueue{false};
 std::atomic<bool> g_loggedFirstDx12Present{false};
 std::atomic<bool> g_loggedFirstDx12Present1{false};
-std::atomic<bool> g_renderingDisabledForStabilityTest{true};
+std::atomic<bool> g_dx12CleanupDeferred{false};
 
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_imguiReady{false};
 std::atomic<bool> g_bypassed{false};
 std::atomic<bool> g_shuttingDown{false};
+std::atomic<UINT> g_activeResizes{0};
+bool g_imguiWin32Ready = false;
+bool g_imguiDx12Ready = false;
 thread_local bool t_inPresentHook = false;
 
 class PresentHookGuard {
@@ -119,18 +129,31 @@ private:
   bool acquired_;
 };
 
-void LogMsg(const char *level, const std::string &message) {
-  LogCallback cb;
-  {
-    std::lock_guard<std::mutex> lock(g_callbackMutex);
-    cb = g_logger;
+class ResizeHookGuard {
+public:
+  ResizeHookGuard() noexcept {
+    g_activeResizes.fetch_add(1, std::memory_order_acq_rel);
   }
-  if (cb) {
-    cb(level, message);
+  ~ResizeHookGuard() {
+    g_activeResizes.fetch_sub(1, std::memory_order_acq_rel);
+  }
+};
+
+void LogMsg(const char *level, const std::string &message) noexcept {
+  try {
+    LogCallback cb;
+    {
+      std::lock_guard<std::mutex> lock(g_callbackMutex);
+      cb = g_logger;
+    }
+    if (cb) {
+      cb(level, message);
+    }
+  } catch (...) {
   }
 }
 
-void LogBypassWarning(const std::string &reason) {
+void LogBypassWarning(const std::string &reason) noexcept {
   if (!reason.empty()) {
     LogMsg("WARN", reason);
   }
@@ -150,6 +173,158 @@ template <typename T> void SafeRelease(T *&ptr) noexcept {
     ptr->Release();
     ptr = nullptr;
   }
+}
+
+void DisableOverlayRenderingLocked(const char *reason) noexcept {
+  if (!g_bypassed.exchange(true, std::memory_order_acq_rel)) {
+    try {
+      LogBypassWarning(reason);
+    } catch (...) {
+      OutputDebugStringA("SmoothGas: logging callback threw an exception.\n");
+    }
+  }
+}
+
+void DisableOverlayWithHrLocked(const char *operation, HRESULT hr) noexcept {
+  char message[160] = {};
+  std::snprintf(message, sizeof(message), "%s failed (HRESULT=0x%08lX).",
+                operation, static_cast<unsigned long>(hr));
+  DisableOverlayRenderingLocked(message);
+}
+
+bool SameComObject(IUnknown *left, IUnknown *right) noexcept {
+  if (left == nullptr || right == nullptr) {
+    return false;
+  }
+
+  IUnknown *leftIdentity = nullptr;
+  IUnknown *rightIdentity = nullptr;
+  const HRESULT leftHr = left->QueryInterface(IID_PPV_ARGS(&leftIdentity));
+  const HRESULT rightHr = right->QueryInterface(IID_PPV_ARGS(&rightIdentity));
+  const bool same = SUCCEEDED(leftHr) && SUCCEEDED(rightHr) &&
+                    leftIdentity != nullptr && leftIdentity == rightIdentity;
+  SafeRelease(leftIdentity);
+  SafeRelease(rightIdentity);
+  return same;
+}
+
+bool QueueUsesDevice(ID3D12CommandQueue *queue,
+                     ID3D12Device *device) noexcept {
+  if (queue == nullptr || device == nullptr ||
+      queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT) {
+    return false;
+  }
+
+  ID3D12Device *queueDevice = nullptr;
+  const HRESULT hr = queue->GetDevice(IID_PPV_ARGS(&queueDevice));
+  const bool matches =
+      SUCCEEDED(hr) && queueDevice != nullptr &&
+      SameComObject(queueDevice, device);
+  SafeRelease(queueDevice);
+  return matches;
+}
+
+bool EnsureSwapChainDeviceLocked(IDXGISwapChain *pSwapChain) noexcept {
+  ID3D12Device *swapChainDevice = nullptr;
+  const HRESULT hr =
+      pSwapChain->GetDevice(IID_PPV_ARGS(&swapChainDevice));
+  if (FAILED(hr) || swapChainDevice == nullptr) {
+    DisableOverlayWithHrLocked("IDXGISwapChain::GetDevice", hr);
+    SafeRelease(swapChainDevice);
+    return false;
+  }
+
+  if (g_d3d12Device == nullptr) {
+    g_d3d12Device = swapChainDevice;
+    return true;
+  }
+
+  const bool matches = SameComObject(g_d3d12Device, swapChainDevice);
+  SafeRelease(swapChainDevice);
+  if (!matches) {
+    DisableOverlayRenderingLocked(
+        "Swap-chain device changed; overlay rendering was disabled.");
+  }
+  return matches;
+}
+
+bool WaitForFenceValueLocked(UINT64 value, const char *operation) noexcept {
+  if (value == 0) {
+    return true;
+  }
+  if (g_d3d12Fence == nullptr || g_d3d12FenceEvent == nullptr) {
+    DisableOverlayRenderingLocked("DX12 fence resources are unavailable.");
+    return false;
+  }
+
+  const UINT64 completed = g_d3d12Fence->GetCompletedValue();
+  if (completed == (std::numeric_limits<UINT64>::max)()) {
+    DisableOverlayRenderingLocked("DX12 fence reports a removed device.");
+    return false;
+  }
+  if (completed >= value) {
+    return true;
+  }
+
+  if (!ResetEvent(g_d3d12FenceEvent)) {
+    DisableOverlayRenderingLocked("Failed to reset the DX12 fence event.");
+    return false;
+  }
+  const HRESULT hr =
+      g_d3d12Fence->SetEventOnCompletion(value, g_d3d12FenceEvent);
+  if (FAILED(hr)) {
+    DisableOverlayWithHrLocked("ID3D12Fence::SetEventOnCompletion", hr);
+    return false;
+  }
+
+  constexpr DWORD kFenceWaitTimeoutMs = 100;
+  const DWORD waitResult =
+      WaitForSingleObject(g_d3d12FenceEvent, kFenceWaitTimeoutMs);
+  if (waitResult != WAIT_OBJECT_0) {
+    char message[160] = {};
+    std::snprintf(message, sizeof(message),
+                  waitResult == WAIT_TIMEOUT
+                      ? "Timed out waiting for the DX12 fence before %s."
+                      : "Fence wait failed before %s.",
+                  operation);
+    DisableOverlayRenderingLocked(message);
+    return false;
+  }
+
+  const UINT64 completedAfterWait = g_d3d12Fence->GetCompletedValue();
+  if (completedAfterWait == (std::numeric_limits<UINT64>::max)() ||
+      completedAfterWait < value) {
+    DisableOverlayRenderingLocked("DX12 fence did not reach its target value.");
+    return false;
+  }
+  return true;
+}
+
+bool SignalFenceLocked(UINT64 *outValue) noexcept {
+  if (g_d3d12CommandQueue == nullptr || g_d3d12Fence == nullptr ||
+      g_d3d12NextFenceValue >=
+          (std::numeric_limits<UINT64>::max)() - 1) {
+    DisableOverlayRenderingLocked("DX12 fence or command queue is unavailable.");
+    return false;
+  }
+
+  const UINT64 value = ++g_d3d12NextFenceValue;
+  const HRESULT hr = g_d3d12CommandQueue->Signal(g_d3d12Fence, value);
+  if (FAILED(hr)) {
+    DisableOverlayWithHrLocked("ID3D12CommandQueue::Signal", hr);
+    return false;
+  }
+  *outValue = value;
+  return true;
+}
+
+bool WaitForGpuIdleLocked() noexcept {
+  if (g_d3d12NextFenceValue == 0) {
+    return true;
+  }
+  UINT64 value = 0;
+  return SignalFenceLocked(&value) &&
+         WaitForFenceValueLocked(value, "releasing DX12 resources");
 }
 
 // SRV descriptor allocator for ImGui_ImplDX12_InitInfo
@@ -220,12 +395,15 @@ void ReleaseDx12FrameResourcesLocked() noexcept {
   SafeRelease(g_d3d12CmdList);
 }
 
-bool CreateDx12FrameResourcesLocked(IDXGISwapChain *pSwapChain) noexcept {
+bool CreateDx12FrameResourcesLocked(IDXGISwapChain *pSwapChain) {
   if (pSwapChain == nullptr || g_d3d12Device == nullptr ||
       g_d3d12RtvHeap == nullptr) {
     return false;
   }
 
+  if (!WaitForGpuIdleLocked()) {
+    return false;
+  }
   ReleaseDx12FrameResourcesLocked();
 
   DXGI_SWAP_CHAIN_DESC desc{};
@@ -280,17 +458,30 @@ bool CreateDx12FrameResourcesLocked(IDXGISwapChain *pSwapChain) noexcept {
 
   // Created in open state; close immediately so it can be reset cleanly per
   // frame.
-  g_d3d12CmdList->Close();
+  if (FAILED(g_d3d12CmdList->Close())) {
+    ReleaseDx12FrameResourcesLocked();
+    return false;
+  }
   return true;
 }
 
-void CleanupImGuiAndDeviceLocked() noexcept {
-  if (g_imguiReady.exchange(false, std::memory_order_acq_rel)) {
+bool CleanupImGuiAndDeviceLocked() noexcept {
+  if (!WaitForGpuIdleLocked()) {
+    g_dx12CleanupDeferred.store(true, std::memory_order_release);
+    return false;
+  }
+
+  g_imguiReady.store(false, std::memory_order_release);
+  if (g_imguiDx12Ready) {
     ImGui_ImplDX12_Shutdown();
+    g_imguiDx12Ready = false;
+  }
+  if (g_imguiWin32Ready) {
     ImGui_ImplWin32_Shutdown();
-    if (ImGui::GetCurrentContext() != nullptr) {
-      ImGui::DestroyContext();
-    }
+    g_imguiWin32Ready = false;
+  }
+  if (ImGui::GetCurrentContext() != nullptr) {
+    ImGui::DestroyContext();
   }
 
   ReleaseDx12FrameResourcesLocked();
@@ -301,12 +492,18 @@ void CleanupImGuiAndDeviceLocked() noexcept {
   g_d3d12RtvDescriptorSize = 0;
   g_d3d12BufferCount = 0;
 
-  ID3D12CommandQueue *queue =
-      g_d3d12CommandQueue.exchange(nullptr, std::memory_order_acq_rel);
-  (void)queue;
+  SafeRelease(g_d3d12Fence);
+  if (g_d3d12FenceEvent != nullptr) {
+    CloseHandle(g_d3d12FenceEvent);
+    g_d3d12FenceEvent = nullptr;
+  }
+  g_d3d12NextFenceValue = 0;
+  SafeRelease(g_d3d12CommandQueue);
   SafeRelease(g_d3d12Device);
 
+  g_dx12CleanupDeferred.store(false, std::memory_order_release);
   g_gameWindow.store(nullptr, std::memory_order_release);
+  return true;
 }
 
 bool IsDx12ModuleAvailable() noexcept {
@@ -459,15 +656,12 @@ bool QueryDummyDx12Vtables(void **outPresent, void **outPresent1,
 }
 
 bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
-  if (pSwapChain == nullptr) {
+  if (pSwapChain == nullptr || g_d3d12Device == nullptr) {
     return false;
   }
 
-  ID3D12CommandQueue *queue =
-      g_d3d12CommandQueue.load(std::memory_order_acquire);
+  ID3D12CommandQueue *queue = g_d3d12CommandQueue;
   if (queue == nullptr) {
-    // Wait until ExecuteCommandLists captures the game's live
-    // ID3D12CommandQueue.
     return false;
   }
 
@@ -477,12 +671,14 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
     return false;
   }
 
-  ID3D12Device *device = nullptr;
-  if (FAILED(pSwapChain->GetDevice(IID_PPV_ARGS(&device))) ||
-      device == nullptr) {
-    LogBypassWarning("Failed to retrieve ID3D12Device from IDXGISwapChain.");
+  if (!QueueUsesDevice(queue, g_d3d12Device)) {
+    if (!g_loggedRejectedQueue.exchange(true, std::memory_order_acq_rel)) {
+      LogMsg("WARN", "Rejected DX12 command queue: device mismatch.");
+    }
+    SafeRelease(g_d3d12CommandQueue);
     return false;
   }
+  ID3D12Device *device = g_d3d12Device;
 
   const UINT bufferCount = (desc.BufferCount > 0) ? desc.BufferCount : 2;
 
@@ -496,7 +692,7 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
   if (FAILED(
           device->CreateDescriptorHeap(&rtvHeapDesc, IID_PPV_ARGS(&rtvHeap))) ||
       rtvHeap == nullptr) {
-    device->Release();
+    SafeRelease(rtvHeap);
     LogBypassWarning("Failed to create DX12 RTV descriptor heap.");
     return false;
   }
@@ -512,17 +708,30 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
           device->CreateDescriptorHeap(&srvHeapDesc, IID_PPV_ARGS(&srvHeap))) ||
       srvHeap == nullptr) {
     rtvHeap->Release();
-    device->Release();
     LogBypassWarning("Failed to create DX12 SRV descriptor heap.");
     return false;
   }
 
-  g_d3d12Device = device;
   g_d3d12RtvHeap = rtvHeap;
   g_d3d12SrvHeap = srvHeap;
   g_d3d12SrvFreeIndices.assign(kMaxSrvDescriptorCount, true);
   g_d3d12SrvNextSearch = 0;
   g_gameWindow.store(desc.OutputWindow, std::memory_order_release);
+
+  HRESULT hr = device->CreateFence(
+      0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&g_d3d12Fence));
+  if (FAILED(hr) || g_d3d12Fence == nullptr) {
+    LogBypassWarning("Failed to create the DX12 frame fence.");
+    CleanupImGuiAndDeviceLocked();
+    return false;
+  }
+  g_d3d12FenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (g_d3d12FenceEvent == nullptr) {
+    LogBypassWarning("Failed to create the DX12 frame-fence event.");
+    CleanupImGuiAndDeviceLocked();
+    return false;
+  }
+  g_d3d12NextFenceValue = 0;
 
   if (!CreateDx12FrameResourcesLocked(pSwapChain)) {
     CleanupImGuiAndDeviceLocked();
@@ -542,6 +751,7 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
     LogBypassWarning("ImGui_ImplWin32_Init failed for DX12.");
     return false;
   }
+  g_imguiWin32Ready = true;
 
   ImGui_ImplDX12_InitInfo initInfo{};
   initInfo.Device = g_d3d12Device;
@@ -558,6 +768,7 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
     LogBypassWarning("ImGui_ImplDX12_Init failed.");
     return false;
   }
+  g_imguiDx12Ready = true;
 
   g_imguiReady.store(true, std::memory_order_release);
   if (outWindow != nullptr) {
@@ -622,25 +833,42 @@ void RenderImGuiFrame(IDXGISwapChain *pSwapChain,
   {
     std::lock_guard<std::mutex> lock(g_renderMutex);
     if (g_shuttingDown.load(std::memory_order_acquire) ||
-        g_bypassed.load(std::memory_order_acquire)) {
+        g_bypassed.load(std::memory_order_acquire) ||
+        g_activeResizes.load(std::memory_order_acquire) != 0) {
+      return;
+    }
+
+    if (pSwapChain == nullptr || !EnsureSwapChainDeviceLocked(pSwapChain)) {
+      return;
+    }
+
+    ID3D12CommandQueue *queue = g_d3d12CommandQueue;
+    if (queue != nullptr && !QueueUsesDevice(queue, g_d3d12Device)) {
+      if (!g_loggedRejectedQueue.exchange(true, std::memory_order_acq_rel)) {
+        LogMsg("WARN", "Rejected DX12 command queue: device mismatch.");
+      }
+      SafeRelease(g_d3d12CommandQueue);
+      DisableOverlayRenderingLocked(
+          "DX12 command queue no longer matches the swap-chain device.");
+      return;
+    }
+    if (queue == nullptr) {
       return;
     }
 
     if (!g_imguiReady.load(std::memory_order_acquire)) {
-      if (g_d3d12CommandQueue.load(std::memory_order_acquire) == nullptr) {
-        return;
-      }
       if (!InitImGuiForDx12Locked(pSwapChain, &newlyReadyWindow)) {
-        g_bypassed.store(true, std::memory_order_release);
+        DisableOverlayRenderingLocked("Failed to initialize the DX12 overlay.");
         return;
       }
     } else if (g_d3d12Frames.empty() || g_d3d12CmdList == nullptr) {
       if (!CreateDx12FrameResourcesLocked(pSwapChain)) {
+        DisableOverlayRenderingLocked(
+            "Failed to recreate DX12 frame resources.");
         return;
       }
     }
 
-    ID3D12CommandQueue *queue = g_d3d12CommandQueue.load(std::memory_order_acquire);
     if (queue == nullptr || g_d3d12Frames.empty() ||
         g_d3d12CmdList == nullptr) {
       return;
@@ -648,17 +876,30 @@ void RenderImGuiFrame(IDXGISwapChain *pSwapChain,
 
     UINT frameIndex = 0;
     IDXGISwapChain3 *swapChain3 = nullptr;
-    if (SUCCEEDED(pSwapChain->QueryInterface(IID_PPV_ARGS(&swapChain3))) &&
-        swapChain3 != nullptr) {
-      frameIndex = swapChain3->GetCurrentBackBufferIndex();
-      swapChain3->Release();
+    const HRESULT swapChain3Hr =
+        pSwapChain->QueryInterface(IID_PPV_ARGS(&swapChain3));
+    if (FAILED(swapChain3Hr) || swapChain3 == nullptr) {
+      SafeRelease(swapChain3);
+      DisableOverlayWithHrLocked(
+          "IDXGISwapChain::QueryInterface(IDXGISwapChain3)", swapChain3Hr);
+      return;
     }
+    frameIndex = swapChain3->GetCurrentBackBufferIndex();
+    swapChain3->Release();
     if (frameIndex >= g_d3d12Frames.size()) {
-      frameIndex = 0;
+      DisableOverlayRenderingLocked(
+          "Swap-chain backbuffer index exceeded the overlay frame count.");
+      return;
     }
 
     Dx12FrameContext &frameCtx = g_d3d12Frames[frameIndex];
     if (frameCtx.allocator == nullptr || frameCtx.renderTarget == nullptr) {
+      DisableOverlayRenderingLocked(
+          "DX12 overlay frame resources are unavailable.");
+      return;
+    }
+    if (!WaitForFenceValueLocked(frameCtx.fenceValue,
+                                 "resetting a frame allocator")) {
       return;
     }
 
@@ -677,8 +918,16 @@ void RenderImGuiFrame(IDXGISwapChain *pSwapChain,
 
     ImGui::Render();
 
-    frameCtx.allocator->Reset();
-    g_d3d12CmdList->Reset(frameCtx.allocator, nullptr);
+    HRESULT hr = frameCtx.allocator->Reset();
+    if (FAILED(hr)) {
+      DisableOverlayWithHrLocked("ID3D12CommandAllocator::Reset", hr);
+      return;
+    }
+    hr = g_d3d12CmdList->Reset(frameCtx.allocator, nullptr);
+    if (FAILED(hr)) {
+      DisableOverlayWithHrLocked("ID3D12GraphicsCommandList::Reset", hr);
+      return;
+    }
 
     D3D12_RESOURCE_BARRIER barrier{};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -700,14 +949,24 @@ void RenderImGuiFrame(IDXGISwapChain *pSwapChain,
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     g_d3d12CmdList->ResourceBarrier(1, &barrier);
 
-    g_d3d12CmdList->Close();
+    hr = g_d3d12CmdList->Close();
+    if (FAILED(hr)) {
+      DisableOverlayWithHrLocked("ID3D12GraphicsCommandList::Close", hr);
+      return;
+    }
 
     ID3D12CommandList *cmdLists[1] = {g_d3d12CmdList};
     const FnExecuteCommandLists origExec = g_origExecuteCommandLists;
-    if (origExec != nullptr) {
-      origExec(queue, 1, cmdLists);
-    } else {
-      queue->ExecuteCommandLists(1, cmdLists);
+    if (origExec == nullptr) {
+      DisableOverlayRenderingLocked(
+          "Original ExecuteCommandLists function is unavailable.");
+      return;
+    }
+    origExec(queue, 1, cmdLists);
+
+    UINT64 fenceValue = 0;
+    if (SignalFenceLocked(&fenceValue)) {
+      frameCtx.fenceValue = fenceValue;
     }
   }
 
@@ -728,19 +987,32 @@ void STDMETHODCALLTYPE DetourExecuteCommandLists(
     ID3D12CommandList *const *ppCommandLists) {
   const FnExecuteCommandLists orig = g_origExecuteCommandLists;
 
-  if (pCommandQueue != nullptr &&
-      !g_shuttingDown.load(std::memory_order_acquire) &&
-      !g_bypassed.load(std::memory_order_acquire)) {
-    D3D12_COMMAND_QUEUE_DESC desc = pCommandQueue->GetDesc();
-    if (desc.Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-      ID3D12CommandQueue *expected = nullptr;
-      if (g_d3d12CommandQueue.compare_exchange_strong(
-              expected, pCommandQueue, std::memory_order_acq_rel,
-              std::memory_order_acquire)) {
-        if (!g_loggedCapturedQueue.exchange(true, std::memory_order_acq_rel)) {
-          LogMsg("INFO", "Captured ID3D12CommandQueue");
+  if (!t_inPresentHook) {
+    try {
+      std::lock_guard<std::mutex> lock(g_renderMutex);
+      if (pCommandQueue != nullptr && g_d3d12CommandQueue == nullptr &&
+          g_d3d12Device != nullptr &&
+          !g_shuttingDown.load(std::memory_order_acquire) &&
+          !g_bypassed.load(std::memory_order_acquire)) {
+        if (pCommandQueue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+          if (QueueUsesDevice(pCommandQueue, g_d3d12Device)) {
+            pCommandQueue->AddRef();
+            g_d3d12CommandQueue = pCommandQueue;
+            if (!g_loggedCapturedQueue.exchange(
+                    true, std::memory_order_acq_rel)) {
+              LogMsg("INFO", "Captured matching DIRECT DX12 command queue.");
+            }
+          } else if (!g_loggedRejectedQueue.exchange(
+                         true, std::memory_order_acq_rel)) {
+            LogMsg(
+                "WARN",
+                "Rejected DIRECT DX12 queue: device mismatch or unavailable.");
+          }
         }
       }
+    } catch (...) {
+          DisableOverlayRenderingLocked(
+              "Exception while validating a DX12 command queue.");
     }
   }
 
@@ -761,39 +1033,25 @@ void RenderImGuiFrameSafely(IDXGISwapChain *pSwapChain,
     RenderImGuiFrame(pSwapChain, loggedFirstPresent, entryPoint);
   } catch (const std::exception &ex) {
     g_bypassed.store(true, std::memory_order_release);
-    {
+    try {
       std::lock_guard<std::mutex> lock(g_renderMutex);
       CleanupImGuiAndDeviceLocked();
+    } catch (...) {
     }
-    LogBypassWarning(std::string("Exception during render frame: ") +
-                     ex.what());
+    try {
+      LogBypassWarning(std::string("Exception during render frame: ") +
+                       ex.what());
+    } catch (...) {
+    }
   } catch (...) {
     g_bypassed.store(true, std::memory_order_release);
-    {
+    try {
       std::lock_guard<std::mutex> lock(g_renderMutex);
       CleanupImGuiAndDeviceLocked();
+    } catch (...) {
     }
     LogBypassWarning("Unknown exception during render frame.");
   }
-}
-
-void LogSkippedPresentOnce(IDXGISwapChain *pSwapChain,
-                           std::atomic<bool> &loggedFirstPresent,
-                           const char *entryPoint) {
-  if (loggedFirstPresent.exchange(true, std::memory_order_acq_rel)) {
-    return;
-  }
-
-  HWND hwnd = g_gameWindow.load(std::memory_order_acquire);
-  if (hwnd == nullptr && pSwapChain != nullptr) {
-    DXGI_SWAP_CHAIN_DESC desc{};
-    if (SUCCEEDED(pSwapChain->GetDesc(&desc))) {
-      hwnd = desc.OutputWindow;
-    }
-  }
-  LogMsg("INFO", std::string("First DX12 ") + entryPoint +
-                     " hit, HWND=" + FormatHwndHex(hwnd) +
-                     "; overlay rendering skipped for stability test.");
 }
 
 HRESULT STDMETHODCALLTYPE DetourPresent(IDXGISwapChain *pSwapChain,
@@ -805,11 +1063,7 @@ HRESULT STDMETHODCALLTYPE DetourPresent(IDXGISwapChain *pSwapChain,
 
   if (!g_bypassed.load(std::memory_order_acquire) &&
       !g_shuttingDown.load(std::memory_order_acquire)) {
-    if (g_renderingDisabledForStabilityTest.load(std::memory_order_acquire)) {
-      LogSkippedPresentOnce(pSwapChain, g_loggedFirstDx12Present, "Present");
-    } else {
-      RenderImGuiFrameSafely(pSwapChain, g_loggedFirstDx12Present, "Present");
-    }
+    RenderImGuiFrameSafely(pSwapChain, g_loggedFirstDx12Present, "Present");
   }
 
   return orig(pSwapChain, syncInterval, flags);
@@ -823,10 +1077,8 @@ HRESULT STDMETHODCALLTYPE DetourPresent1(
     return E_FAIL;
   }
 
-  if (g_renderingDisabledForStabilityTest.load(std::memory_order_acquire)) {
-    LogSkippedPresentOnce(pSwapChain, g_loggedFirstDx12Present1, "Present1");
-  } else if (!g_bypassed.load(std::memory_order_acquire) &&
-             !g_shuttingDown.load(std::memory_order_acquire)) {
+  if (!g_bypassed.load(std::memory_order_acquire) &&
+      !g_shuttingDown.load(std::memory_order_acquire)) {
     RenderImGuiFrameSafely(pSwapChain, g_loggedFirstDx12Present1, "Present1");
   }
 
@@ -843,9 +1095,21 @@ HRESULT STDMETHODCALLTYPE DetourResizeBuffers(IDXGISwapChain *pSwapChain,
     return E_FAIL;
   }
 
-  {
+  std::lock_guard<std::mutex> resizeLock(g_resizeMutex);
+  ResizeHookGuard resizeGuard;
+  bool frameResourcesReleased = false;
+  try {
     std::lock_guard<std::mutex> lock(g_renderMutex);
-    ReleaseDx12FrameResourcesLocked();
+    if (WaitForGpuIdleLocked()) {
+      ReleaseDx12FrameResourcesLocked();
+      frameResourcesReleased = true;
+    } else {
+      DisableOverlayRenderingLocked(
+          "Overlay GPU work did not finish before ResizeBuffers; resources retained.");
+    }
+  } catch (...) {
+    DisableOverlayRenderingLocked(
+        "Exception while releasing DX12 resources for ResizeBuffers.");
   }
 
   const HRESULT hr =
@@ -854,8 +1118,21 @@ HRESULT STDMETHODCALLTYPE DetourResizeBuffers(IDXGISwapChain *pSwapChain,
   if (SUCCEEDED(hr) && g_imguiReady.load(std::memory_order_acquire) &&
       !g_bypassed.load(std::memory_order_acquire) &&
       !g_shuttingDown.load(std::memory_order_acquire)) {
-    std::lock_guard<std::mutex> lock(g_renderMutex);
-    CreateDx12FrameResourcesLocked(pSwapChain);
+    if (!frameResourcesReleased) {
+      DisableOverlayRenderingLocked(
+          "Overlay resources could not be safely recreated after ResizeBuffers.");
+      return hr;
+    }
+    try {
+      std::lock_guard<std::mutex> lock(g_renderMutex);
+      if (!CreateDx12FrameResourcesLocked(pSwapChain)) {
+        DisableOverlayRenderingLocked(
+            "Failed to recreate DX12 frame resources after ResizeBuffers.");
+      }
+    } catch (...) {
+      DisableOverlayRenderingLocked(
+          "Exception while recreating DX12 resources after ResizeBuffers.");
+    }
   }
 
   return hr;
@@ -873,9 +1150,18 @@ bool Initialize(LogCallback logger) {
     return !g_bypassed.load(std::memory_order_acquire);
   }
 
+  if (g_dx12CleanupDeferred.load(std::memory_order_acquire)) {
+    g_bypassed.store(true, std::memory_order_release);
+    g_initialized.store(true, std::memory_order_release);
+    LogBypassWarning(
+        "Previous DX12 resources could not be drained; refusing to reinitialize.");
+    return false;
+  }
+
   g_shuttingDown.store(false, std::memory_order_release);
   g_bypassed.store(false, std::memory_order_release);
   g_loggedCapturedQueue.store(false, std::memory_order_release);
+  g_loggedRejectedQueue.store(false, std::memory_order_release);
   g_loggedFirstDx12Present.store(false, std::memory_order_release);
   g_loggedFirstDx12Present1.store(false, std::memory_order_release);
 
@@ -1008,19 +1294,31 @@ bool Initialize(LogCallback logger) {
 void Shutdown() {
   g_shuttingDown.store(true, std::memory_order_release);
 
-  if (!g_initialized.exchange(false, std::memory_order_acq_rel)) {
+  const bool wasInitialized =
+      g_initialized.exchange(false, std::memory_order_acq_rel);
+  if (!wasInitialized &&
+      !g_dx12CleanupDeferred.load(std::memory_order_acquire)) {
     return;
   }
 
-  RemoveInstalledHooks();
-
-  {
-    std::lock_guard<std::mutex> lock(g_renderMutex);
-    CleanupImGuiAndDeviceLocked();
+  if (wasInitialized) {
+    RemoveInstalledHooks();
   }
 
-  g_bypassed.store(false, std::memory_order_release);
-  LogMsg("INFO", "Render hook shut down cleanly.");
+  bool cleaned = false;
+  {
+    std::lock_guard<std::mutex> resizeLock(g_resizeMutex);
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    cleaned = CleanupImGuiAndDeviceLocked();
+  }
+
+  if (cleaned) {
+    g_bypassed.store(false, std::memory_order_release);
+    LogMsg("INFO", "Render hook shut down cleanly.");
+  } else {
+    LogMsg("WARN",
+           "DX12 resources retained because the GPU did not complete queued work.");
+  }
 }
 
 void SetRenderCallback(RenderCallback callback) {
