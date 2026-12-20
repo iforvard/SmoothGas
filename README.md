@@ -4,7 +4,7 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
 
 ## Key Features
 
-- **Zero Memory Offsets**: Operates strictly as an OS-level input pre-processing adapter by intercepting XInput (`XInputGetState` / `XInputGetStateEx`) and DirectX 12 `IDXGISwapChain` APIs (`Present` / `ResizeBuffers`). No static or dynamic game-memory signatures or pointers are used.
+- **Zero Memory Offsets**: Operates strictly as an OS-level input pre-processing adapter by intercepting XInput (`XInputGetState` / `XInputGetStateEx`) and DirectX 12 `IDXGISwapChain` APIs (`Present` / `Present1` / `ResizeBuffers`). No static or dynamic game-memory signatures or pointers are used.
 - **Digital-to-Analog Throttle Pipeline**:
   - **Coast & Catch-up (Default)**: Smooth throttle ramp-up on press; outputs `0` on release for natural coasting while decaying an internal register so re-engaging throttle resumes seamlessly.
   - **Linear Smooth**: Ramps up and drops down synchronously with throttle release.

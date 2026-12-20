@@ -408,25 +408,32 @@ bool AttachWindow(HWND gameWindow) {
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_gameWindow == gameWindow && g_origWndProc != nullptr) {
-        return true;
+    DWORD error = ERROR_SUCCESS;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_gameWindow == gameWindow && g_origWndProc != nullptr) {
+            return true;
+        }
+
+        SetLastError(0);
+        const LONG_PTR previous = SetWindowLongPtrW(
+            gameWindow,
+            GWLP_WNDPROC,
+            reinterpret_cast<LONG_PTR>(&DetourWndProc)
+        );
+        error = GetLastError();
+        if (previous != 0 || error == ERROR_SUCCESS) {
+            g_gameWindow = gameWindow;
+            g_origWndProc = reinterpret_cast<WNDPROC>(previous);
+        }
     }
 
-    SetLastError(0);
-    const LONG_PTR previous = SetWindowLongPtrW(
-        gameWindow,
-        GWLP_WNDPROC,
-        reinterpret_cast<LONG_PTR>(&DetourWndProc)
-    );
-    if (previous == 0 && GetLastError() != 0) {
+    if (error != ERROR_SUCCESS) {
         LogMsg("WARN", "SetWindowLongPtrW failed to subclass game window (error=" +
-                           std::to_string(static_cast<unsigned long>(GetLastError())) + ").");
+                           std::to_string(static_cast<unsigned long>(error)) + ").");
         return false;
     }
 
-    g_gameWindow = gameWindow;
-    g_origWndProc = reinterpret_cast<WNDPROC>(previous);
     LogMsg("INFO", "Game window WndProc subclassed for trainer menu and input isolation.");
     return true;
 }

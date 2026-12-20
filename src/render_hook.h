@@ -20,7 +20,8 @@ using WindowReadyCallback = std::function<void(HWND gameWindow)>;
 
 // Initializes the DX12-only IDXGISwapChain / ID3D12CommandQueue render hook
 // using the Dummy Device pattern and MinHook on Present (vtable index 8),
-// ResizeBuffers (vtable index 13), and ExecuteCommandLists (vtable index 10).
+// Present1 (vtable index 22), ResizeBuffers (vtable index 13), and
+// ExecuteCommandLists (vtable index 10).
 //
 // Fail-safe guarantee: if initialization fails for any reason, the hook enters
 // bypassed mode, logs "WARN: Render hook bypassed. Input processing active.",
