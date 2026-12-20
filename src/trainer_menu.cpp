@@ -578,7 +578,7 @@ void Render() {
             }
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
-                    "Coast & Catch-up: sends 0 on release while decaying internal register.\n"
+                    "Coast & Catch-up: ramps up while pressed and smoothly falls on release.\n"
                     "Linear Smooth: ramps up and drops synchronously on release.\n"
                     "Bypass: direct 1:1 raw trigger passthrough."
                 );

@@ -42,6 +42,7 @@ using FnGameInputGetCurrentReading =
     HRESULT(STDMETHODCALLTYPE*)(void* self, uint32_t inputKind, void* device, void** reading);
 using FnGameInputGetGamepadState =
     bool(STDMETHODCALLTYPE*)(void* self, GameInputGamepadStateAbi* state);
+using FnGameInputGetTimestamp = uint64_t(STDMETHODCALLTYPE*)(void* self);
 
 constexpr std::array<const wchar_t*, 3> kXInputDllNames = {
     L"xinput1_4.dll",
@@ -61,6 +62,7 @@ constexpr WORD kOrdinalGameInputCreate = 1;
 // GameInput v0 SDK interface ordering: GetCurrentReading is slot 4 and
 // IGameInputReading::GetGamepadState is slot 22.
 constexpr std::size_t kGameInputGetCurrentReadingVtableIndex = 4;
+constexpr std::size_t kGameInputReadingGetTimestampVtableIndex = 5;
 constexpr std::size_t kGameInputReadingGetGamepadStateVtableIndex = 22;
 
 struct HookSlot {
@@ -77,14 +79,13 @@ struct HookSlot {
 std::mutex g_hookMutex;
 std::mutex g_gameInputHookMutex;
 std::mutex g_backendMutex;
+std::mutex g_readingCacheMutex;
 std::array<HookSlot, kMaxDllSlots> g_slots{};
 bool g_minHookInitializedByUs = false;
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_menuOpen{false};
 std::atomic<DWORD> g_activeUserIndex{0};
 std::atomic<bool> g_gameInputActive{false};
-std::atomic<bool> g_xinputProcessedAny{false};
-std::atomic<bool> g_skipFirstGameInputState{false};
 std::atomic<bool> g_loggedXInputOutput{false};
 std::atomic<bool> g_loggedGameInputOutput{false};
 std::atomic<bool> g_loggedGameInputAttach{false};
@@ -107,6 +108,13 @@ GasLogicStateMachine g_stateMachine;
 
 thread_local bool t_inXInputHook = false;
 thread_local bool t_inGameInputHook = false;
+
+struct ReadingOutputCache {
+    void* reading = nullptr;
+    uint64_t timestamp = 0;
+    uint8_t gas = 0;
+};
+ReadingOutputCache g_readingOutputCache{};
 
 bool TryHookGameInputModule(HMODULE hMod);
 bool TryHookGameInputImport();
@@ -182,7 +190,6 @@ void ProcessXInputGamepad(DWORD dwUserIndex, XINPUT_GAMEPAD& gamepad) {
 
     const uint8_t computedGas = ProcessGasInput(gamepad.bRightTrigger, gamepad.bLeftTrigger, cfg);
     gamepad.bRightTrigger = computedGas;
-    g_xinputProcessedAny.store(true, std::memory_order_release);
     if (!g_loggedXInputOutput.exchange(true, std::memory_order_acq_rel)) {
         LogMsg("INFO", "XInputGetState delivered smoothed right trigger=" +
                            std::to_string(static_cast<unsigned>(computedGas)) + "/255.");
@@ -326,9 +333,6 @@ HRESULT WINAPI DetourGameInputCreate(void** gameInput) {
         if (HookGameInputInterface(*gameInput)) {
             std::lock_guard<std::mutex> backendLock(g_backendMutex);
             if (!g_gameInputActive.load(std::memory_order_relaxed)) {
-                g_skipFirstGameInputState.store(
-                    g_xinputProcessedAny.load(std::memory_order_acquire),
-                    std::memory_order_release);
                 g_gameInputActive.store(true, std::memory_order_release);
             }
             if (!g_loggedGameInputAttach.exchange(true, std::memory_order_acq_rel)) {
@@ -382,18 +386,45 @@ bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
     }
 
     uint8_t outputGas = GameInputTriggerToByte(state->rightTrigger);
+    uint64_t timestamp = 0;
+    void** vtable = *reinterpret_cast<void***>(self);
+    if (vtable != nullptr &&
+        vtable[kGameInputReadingGetTimestampVtableIndex] != nullptr) {
+        const auto getTimestamp = reinterpret_cast<FnGameInputGetTimestamp>(
+            vtable[kGameInputReadingGetTimestampVtableIndex]);
+        timestamp = getTimestamp(self);
+    }
+
     {
         std::lock_guard<std::mutex> backendLock(g_backendMutex);
         if (!g_gameInputActive.load(std::memory_order_acquire)) {
             return result;
         }
 
-        if (!g_skipFirstGameInputState.exchange(false, std::memory_order_acq_rel)) {
+        bool repeatedReading = false;
+        {
+            std::lock_guard<std::mutex> cacheLock(g_readingCacheMutex);
+            repeatedReading =
+                timestamp != 0 &&
+                g_readingOutputCache.timestamp == timestamp &&
+                g_readingOutputCache.reading == self;
+            if (repeatedReading) {
+                outputGas = g_readingOutputCache.gas;
+            }
+        }
+
+        if (!repeatedReading) {
             const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
             outputGas = ProcessGasInput(
                 GameInputTriggerToByte(state->rightTrigger),
                 GameInputTriggerToByte(state->leftTrigger),
                 cfg);
+            std::lock_guard<std::mutex> cacheLock(g_readingCacheMutex);
+            g_readingOutputCache = {
+                self,
+                timestamp,
+                outputGas
+            };
         }
         ApplyGasToGameInputState(*state, outputGas);
     }
@@ -682,14 +713,16 @@ bool Initialize(LogCallback logger) {
     }
 
     g_gameInputActive.store(false, std::memory_order_release);
-    g_xinputProcessedAny.store(false, std::memory_order_release);
-    g_skipFirstGameInputState.store(false, std::memory_order_release);
     g_loggedXInputOutput.store(false, std::memory_order_release);
     g_loggedGameInputOutput.store(false, std::memory_order_release);
     g_loggedGameInputAttach.store(false, std::memory_order_release);
     g_loggedGameInputWarning.store(false, std::memory_order_release);
     g_gameInputModuleAttempted = nullptr;
     g_gameInputImportAttemptedTarget = nullptr;
+    {
+        std::lock_guard<std::mutex> cacheLock(g_readingCacheMutex);
+        g_readingOutputCache = ReadingOutputCache{};
+    }
 
     const MH_STATUS mhStatus = MH_Initialize();
     if (mhStatus == MH_OK) {

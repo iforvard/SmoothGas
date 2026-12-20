@@ -460,13 +460,17 @@ void ConfigManager::Sanitize(ConfigData& cfg) {
     cfg.triggerThreshold = std::clamp(cfg.triggerThreshold, 0, 254);
 
     if (!std::isfinite(cfg.rampUpSpeed)) {
-        cfg.rampUpSpeed = 260.0f;
+        cfg.rampUpSpeed = 130.0f;
     }
     if (!std::isfinite(cfg.coastFallSpeed)) {
         cfg.coastFallSpeed = 110.0f;
     }
     if (!std::isfinite(cfg.releaseDropSpeed)) {
         cfg.releaseDropSpeed = 600.0f;
+    }
+    // 260.0 was the old default. Migrate exact old defaults to the half-speed default.
+    if (cfg.rampUpSpeed == 260.0f) {
+        cfg.rampUpSpeed = 130.0f;
     }
     cfg.rampUpSpeed = std::clamp(cfg.rampUpSpeed, 50.0f, 1000.0f);
     cfg.coastFallSpeed = std::clamp(cfg.coastFallSpeed, 20.0f, 500.0f);
