@@ -38,8 +38,8 @@ void TestRawGameInputToSmoothedState() {
     ApplyGasToGameInputState(state, output);
 
     Require(rawGas == 255, "full GameInput trigger maps to the 0..255 input range");
-    Require(output == 6, "raw trigger is smoothed by the existing state machine");
-    Require(std::abs(state.rightTrigger - (6.0f / 255.0f)) < 0.00001f,
+    Require(output == 13, "raw trigger is smoothed by the existing state machine");
+    Require(std::abs(state.rightTrigger - (13.0f / 255.0f)) < 0.00001f,
             "smoothed byte is returned as a normalized GameInput trigger");
     Require(state.buttons == 0x1234u && state.leftTrigger == 0.2f &&
                 state.leftThumbstickX == -0.5f && state.leftThumbstickY == 0.75f &&
@@ -50,17 +50,17 @@ void TestRawGameInputToSmoothedState() {
     const uint8_t released = machine.UpdateAt(
         Frame(GameInputTriggerToByte(state.rightTrigger)), cfg, 0.05f, 100);
     ApplyGasToGameInputState(state, released);
-    Require(released == 1 && std::abs(state.rightTrigger - (1.0f / 255.0f)) < 0.00001f,
+    Require(released == 7 && std::abs(state.rightTrigger - (7.0f / 255.0f)) < 0.00001f,
             "CoastAndCatchUp reaches zero only after its internal coast decay");
 }
 
-void TestCoastReleaseAndHalfRampSpeed() {
+void TestCoastReleaseAndRampSpeed() {
     using namespace SmoothGas;
 
     ConfigData cfg{};
     cfg.inputSource = InputSource::Hybrid;
     cfg.mode = OperationMode::CoastAndCatchUp;
-    cfg.rampUpSpeed = 130.0f;
+    cfg.rampUpSpeed = 260.0f;
     cfg.coastFallSpeed = 110.0f;
     cfg.presetLevels = {64, 128};
 
@@ -69,10 +69,10 @@ void TestCoastReleaseAndHalfRampSpeed() {
     for (int i = 0; i < 20; ++i) {
         output = machine.UpdateAt(Frame(255), cfg, 0.05f, i * 50);
     }
-    Require(output == 130, "0-to-255 ramp reaches 130 raw units after one second");
+    Require(output == 255, "0-to-255 ramp reaches full output after one second");
 
     output = machine.UpdateAt(Frame(0), cfg, 0.05f, 1000);
-    Require(output == 124 && std::abs(machine.GetInternalGas() - 124.5f) < 0.001f,
+    Require(output == 249 && std::abs(machine.GetInternalGas() - 249.5f) < 0.001f,
             "Coast release immediately returns the decaying output instead of a hard zero");
 
     const float before = machine.GetInternalGas();
@@ -97,7 +97,7 @@ void TestHybridKeyboardAndCruisePresetOutput() {
         return output;
     };
 
-    Require(apply(0, true, 0.05f, 0) == 6,
+    Require(apply(0, true, 0.05f, 0) == 13,
             "Hybrid input treats the configured keyboard throttle as gas");
     (void)apply(0, false, 0.05f, 50);
     const uint8_t locked = apply(0, true, 0.05f, 100);
@@ -117,25 +117,30 @@ void TestCruiseLocksThenPresetReplacesCurrentOutput() {
     ConfigData cfg{};
     cfg.inputSource = InputSource::Hybrid;
     cfg.mode = OperationMode::CoastAndCatchUp;
-    cfg.rampUpSpeed = 130.0f;
+    cfg.rampUpSpeed = 260.0f;
     cfg.presetLevels = {64, 128};
     cfg.doubleTapEnabled = true;
     cfg.tripleTapEnabled = true;
 
     GasLogicStateMachine machine;
-    uint8_t output = machine.UpdateAt(Frame(255, true), cfg, 0.05f, 0);
-    Require(output == 6, "manual output reaches a stable level before double-tap");
+    uint8_t output = 0;
+    for (int i = 0; i < 20; ++i) {
+        output = machine.UpdateAt(Frame(255, true), cfg, 0.05f, i * 50);
+    }
+    Require(output == 255, "manual output reaches a stable level before double-tap");
 
-    output = machine.UpdateAt(Frame(0, false), cfg, 0.05f, 50);
-    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 100);
+    output = machine.UpdateAt(Frame(0, false), cfg, 0.05f, 1000);
+    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 1050);
+    output = machine.UpdateAt(Frame(0, false), cfg, 0.05f, 1100);
+    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 1150);
 
     Require(machine.GetCruiseState() == CruiseState::HoldLock,
             "double-tap engages hold lock");
-    Require(output == 1,
+    Require(output == 249,
             "double-tap locks the current throttle instead of a different preset level");
 
-    (void)machine.UpdateAt(Frame(0, false), cfg, 0.05f, 125);
-    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 150);
+    (void)machine.UpdateAt(Frame(0, false), cfg, 0.05f, 1200);
+    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 1250);
     Require(machine.GetCruiseState() == CruiseState::TriplePreset,
             "triple-tap replaces hold lock with a preset");
     Require(output == 64,
@@ -156,7 +161,7 @@ void TestGameInputTriggerConversionBounds() {
 
 int main() {
     TestRawGameInputToSmoothedState();
-    TestCoastReleaseAndHalfRampSpeed();
+    TestCoastReleaseAndRampSpeed();
     TestHybridKeyboardAndCruisePresetOutput();
     TestCruiseLocksThenPresetReplacesCurrentOutput();
     TestGameInputTriggerConversionBounds();

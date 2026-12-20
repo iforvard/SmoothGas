@@ -113,6 +113,13 @@ struct ReadingOutputCache {
     void* reading = nullptr;
     uint64_t timestamp = 0;
     uint8_t gas = 0;
+    uint8_t rawRightTrigger = 0;
+    uint8_t rawLeftTrigger = 0;
+    bool primaryGasKeyDown = false;
+    bool secondaryGasKeyDown = false;
+    bool brakeKeyDown = false;
+    bool menuOpen = false;
+    bool killSwitchPressed = false;
 };
 ReadingOutputCache g_readingOutputCache{};
 
@@ -386,6 +393,19 @@ bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
     }
 
     uint8_t outputGas = GameInputTriggerToByte(state->rightTrigger);
+    const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
+    const uint8_t rawRightTrigger = GameInputTriggerToByte(state->rightTrigger);
+    const uint8_t rawLeftTrigger = GameInputTriggerToByte(state->leftTrigger);
+    const bool primaryGasKeyDown =
+        IsVirtualKeyDown(cfg.gasKeyVirtualCode);
+    const bool secondaryGasKeyDown =
+        IsVirtualKeyDown(cfg.secondaryGasKeyVirtualCode);
+    const bool brakeKeyDown =
+        IsVirtualKeyDown(cfg.brakeKeyVirtualCode);
+    const bool menuOpen =
+        g_menuOpen.load(std::memory_order_acquire);
+    const bool killSwitchPressed =
+        IsVirtualKeyDown(cfg.emergencyDisengageKey);
     uint64_t timestamp = 0;
     void** vtable = *reinterpret_cast<void***>(self);
     if (vtable != nullptr &&
@@ -407,23 +427,36 @@ bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
             repeatedReading =
                 timestamp != 0 &&
                 g_readingOutputCache.timestamp == timestamp &&
-                g_readingOutputCache.reading == self;
+                g_readingOutputCache.reading == self &&
+                g_readingOutputCache.rawRightTrigger == rawRightTrigger &&
+                g_readingOutputCache.rawLeftTrigger == rawLeftTrigger &&
+                g_readingOutputCache.primaryGasKeyDown == primaryGasKeyDown &&
+                g_readingOutputCache.secondaryGasKeyDown == secondaryGasKeyDown &&
+                g_readingOutputCache.brakeKeyDown == brakeKeyDown &&
+                g_readingOutputCache.menuOpen == menuOpen &&
+                g_readingOutputCache.killSwitchPressed == killSwitchPressed;
             if (repeatedReading) {
                 outputGas = g_readingOutputCache.gas;
             }
         }
 
         if (!repeatedReading) {
-            const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
             outputGas = ProcessGasInput(
-                GameInputTriggerToByte(state->rightTrigger),
-                GameInputTriggerToByte(state->leftTrigger),
+                rawRightTrigger,
+                rawLeftTrigger,
                 cfg);
             std::lock_guard<std::mutex> cacheLock(g_readingCacheMutex);
             g_readingOutputCache = {
                 self,
                 timestamp,
-                outputGas
+                outputGas,
+                rawRightTrigger,
+                rawLeftTrigger,
+                primaryGasKeyDown,
+                secondaryGasKeyDown,
+                brakeKeyDown,
+                menuOpen,
+                killSwitchPressed
             };
         }
         ApplyGasToGameInputState(*state, outputGas);

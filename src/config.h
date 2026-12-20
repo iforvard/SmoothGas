@@ -49,7 +49,7 @@ struct ConfigData {
     int triggerThreshold = 128;                  // Range: 0..254
 
     // [Speed]
-    float rampUpSpeed = 130.0f;                  // Range: 50.0..1000.0 units/sec
+    float rampUpSpeed = 260.0f;                  // Range: 50.0..1000.0 units/sec
     float coastFallSpeed = 110.0f;               // Range: 20.0..500.0 units/sec
     float releaseDropSpeed = 600.0f;             // Range: 100.0..2000.0 units/sec
     int maxGas = 255;                            // Range: 1..255
