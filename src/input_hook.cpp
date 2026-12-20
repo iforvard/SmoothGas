@@ -88,10 +88,12 @@ std::atomic<bool> g_skipFirstGameInputState{false};
 std::atomic<bool> g_loggedXInputOutput{false};
 std::atomic<bool> g_loggedGameInputOutput{false};
 std::atomic<bool> g_loggedGameInputAttach{false};
+std::atomic<bool> g_loggedGameInputWarning{false};
 HANDLE g_gameInputWatchStopEvent = nullptr;
 HANDLE g_gameInputWatchThread = nullptr;
 HMODULE g_gameInputModuleAttempted = nullptr;
 void* g_gameInputCreateTarget = nullptr;
+void* g_gameInputImportAttemptedTarget = nullptr;
 void* g_gameInputGetCurrentReadingTarget = nullptr;
 void* g_gameInputGetGamepadStateTarget = nullptr;
 FnGameInputCreate g_origGameInputCreate = nullptr;
@@ -128,6 +130,12 @@ void LogMsg(const char* level, const std::string& message) {
     }
     if (cb) {
         cb(level, message);
+    }
+}
+
+void LogGameInputWarningOnce(const std::string& message) {
+    if (!g_loggedGameInputWarning.exchange(true, std::memory_order_acq_rel)) {
+        LogMsg("WARN", message);
     }
 }
 
@@ -327,9 +335,7 @@ HRESULT WINAPI DetourGameInputCreate(void** gameInput) {
                 LogMsg("INFO", "GameInput backend attached through GameInputCreate.");
             }
         } else {
-            if (!g_loggedGameInputAttach.exchange(true, std::memory_order_acq_rel)) {
-                LogMsg("WARN", "GameInput interface hook unavailable; retaining XInput fallback.");
-            }
+            LogGameInputWarningOnce("GameInput interface hook unavailable; retaining XInput fallback.");
         }
     }
     return result;
@@ -350,7 +356,7 @@ HRESULT STDMETHODCALLTYPE DetourGameInputGetCurrentReading(
     if (SUCCEEDED(result) && reading != nullptr && *reading != nullptr &&
         !HookGameInputReading(*reading)) {
         g_gameInputActive.store(false, std::memory_order_release);
-        LogMsg("WARN", "GameInput reading hook unavailable; retaining XInput fallback.");
+        LogGameInputWarningOnce("GameInput reading hook unavailable; retaining XInput fallback.");
     }
     return result;
 }
@@ -640,6 +646,10 @@ bool TryHookGameInputImport() {
                 hooked = true;
                 break;
             }
+            if (g_gameInputImportAttemptedTarget == target) {
+                break;
+            }
+            g_gameInputImportAttemptedTarget = target;
             g_gameInputCreateTarget = target;
             if (InstallHookOnTarget(
                     target,
@@ -677,7 +687,9 @@ bool Initialize(LogCallback logger) {
     g_loggedXInputOutput.store(false, std::memory_order_release);
     g_loggedGameInputOutput.store(false, std::memory_order_release);
     g_loggedGameInputAttach.store(false, std::memory_order_release);
+    g_loggedGameInputWarning.store(false, std::memory_order_release);
     g_gameInputModuleAttempted = nullptr;
+    g_gameInputImportAttemptedTarget = nullptr;
 
     const MH_STATUS mhStatus = MH_Initialize();
     if (mhStatus == MH_OK) {
@@ -793,6 +805,7 @@ void Shutdown() {
     g_gameInputGetCurrentReadingHooked = false;
     g_gameInputCreateHooked = false;
     g_gameInputModuleAttempted = nullptr;
+    g_gameInputImportAttemptedTarget = nullptr;
 
     for (HookSlot& slot : g_slots) {
         if (slot.getStateHooked && slot.targetGetState != nullptr) {
