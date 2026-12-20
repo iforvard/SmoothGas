@@ -21,6 +21,7 @@ namespace SmoothGas::RenderHook {
 namespace {
 
 constexpr std::size_t kSwapChainPresentIndex = 8;
+constexpr std::size_t kSwapChainPresent1Index = 22;
 constexpr std::size_t kSwapChainResizeBuffersIndex = 13;
 constexpr std::size_t kCommandQueueExecuteCommandListsIndex = 10;
 constexpr UINT kMaxSrvDescriptorCount = 64;
@@ -31,6 +32,9 @@ constexpr const char *kBypassWarningMessage =
 
 using FnPresent = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain *pSwapChain,
                                                UINT syncInterval, UINT flags);
+using FnPresent1 = HRESULT(STDMETHODCALLTYPE *)(
+    IDXGISwapChain1 *pSwapChain, UINT syncInterval, UINT flags,
+    const DXGI_PRESENT_PARAMETERS *pPresentParameters);
 using FnResizeBuffers = HRESULT(STDMETHODCALLTYPE *)(IDXGISwapChain *pSwapChain,
                                                      UINT bufferCount,
                                                      UINT width, UINT height,
@@ -54,14 +58,17 @@ RenderCallback g_renderCallback;
 WindowReadyCallback g_windowReadyCallback;
 
 void *g_targetPresent = nullptr;
+void *g_targetPresent1 = nullptr;
 void *g_targetResizeBuffers = nullptr;
 void *g_targetExecuteCommandLists = nullptr;
 
 FnPresent g_origPresent = nullptr;
+FnPresent1 g_origPresent1 = nullptr;
 FnResizeBuffers g_origResizeBuffers = nullptr;
 FnExecuteCommandLists g_origExecuteCommandLists = nullptr;
 
 bool g_presentHooked = false;
+bool g_present1Hooked = false;
 bool g_resizeBuffersHooked = false;
 bool g_executeCommandListsHooked = false;
 bool g_minHookInitializedByUs = false;
@@ -83,11 +90,33 @@ UINT g_d3d12SrvNextSearch = 0;
 
 std::atomic<bool> g_loggedCapturedQueue{false};
 std::atomic<bool> g_loggedFirstDx12Present{false};
+std::atomic<bool> g_loggedFirstDx12Present1{false};
 
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_imguiReady{false};
 std::atomic<bool> g_bypassed{false};
 std::atomic<bool> g_shuttingDown{false};
+thread_local bool t_inPresentHook = false;
+
+class PresentHookGuard {
+public:
+  PresentHookGuard() noexcept : acquired_(!t_inPresentHook) {
+    if (acquired_) {
+      t_inPresentHook = true;
+    }
+  }
+
+  ~PresentHookGuard() {
+    if (acquired_) {
+      t_inPresentHook = false;
+    }
+  }
+
+  bool Acquired() const noexcept { return acquired_; }
+
+private:
+  bool acquired_;
+};
 
 void LogMsg(const char *level, const std::string &message) {
   LogCallback cb;
@@ -288,14 +317,16 @@ bool IsDx12ModuleAvailable() noexcept {
 
 // Plain SEH-isolated helper (no C++ objects with destructors) to probe
 // DX12 SwapChain + CommandQueue vtables safely.
-bool QueryDummyDx12Vtables(void **outPresent, void **outResizeBuffers,
-                           void **outExecuteCommandLists,
+bool QueryDummyDx12Vtables(void **outPresent, void **outPresent1,
+                           void **outResizeBuffers, void **outExecuteCommandLists,
                            HRESULT *outHr) noexcept {
-  if (outPresent == nullptr || outResizeBuffers == nullptr ||
+  if (outPresent == nullptr || outPresent1 == nullptr ||
+      outResizeBuffers == nullptr ||
       outExecuteCommandLists == nullptr || outHr == nullptr) {
     return false;
   }
   *outPresent = nullptr;
+  *outPresent1 = nullptr;
   *outResizeBuffers = nullptr;
   *outExecuteCommandLists = nullptr;
   *outHr = E_FAIL;
@@ -375,6 +406,12 @@ bool QueryDummyDx12Vtables(void **outPresent, void **outResizeBuffers,
               dummyQueue, dummyHwnd, &scd, nullptr, nullptr, &dummySwapChain1);
           *outHr = hr;
           if (SUCCEEDED(hr) && dummySwapChain1 != nullptr) {
+            void **swapChain1Vtable =
+                *reinterpret_cast<void ***>(dummySwapChain1);
+            if (swapChain1Vtable != nullptr) {
+              *outPresent1 = swapChain1Vtable[kSwapChainPresent1Index];
+            }
+
             if (SUCCEEDED(dummySwapChain1->QueryInterface(
                     IID_PPV_ARGS(&dummySwapChain3))) &&
                 dummySwapChain3 != nullptr) {
@@ -383,6 +420,7 @@ bool QueryDummyDx12Vtables(void **outPresent, void **outResizeBuffers,
                 *outPresent = scVtable[kSwapChainPresentIndex];
                 *outResizeBuffers = scVtable[kSwapChainResizeBuffersIndex];
                 ok = (*outPresent != nullptr && *outResizeBuffers != nullptr &&
+                      *outPresent1 != nullptr &&
                       *outExecuteCommandLists != nullptr);
               }
             } else {
@@ -391,6 +429,7 @@ bool QueryDummyDx12Vtables(void **outPresent, void **outResizeBuffers,
                 *outPresent = scVtable[kSwapChainPresentIndex];
                 *outResizeBuffers = scVtable[kSwapChainResizeBuffersIndex];
                 ok = (*outPresent != nullptr && *outResizeBuffers != nullptr &&
+                      *outPresent1 != nullptr &&
                       *outExecuteCommandLists != nullptr);
               }
             }
@@ -535,6 +574,13 @@ void RemoveInstalledHooks() noexcept {
     g_targetPresent = nullptr;
     g_origPresent = nullptr;
   }
+  if (g_present1Hooked && g_targetPresent1 != nullptr) {
+    MH_DisableHook(g_targetPresent1);
+    MH_RemoveHook(g_targetPresent1);
+    g_present1Hooked = false;
+    g_targetPresent1 = nullptr;
+    g_origPresent1 = nullptr;
+  }
   if (g_resizeBuffersHooked && g_targetResizeBuffers != nullptr) {
     MH_DisableHook(g_targetResizeBuffers);
     MH_RemoveHook(g_targetResizeBuffers);
@@ -555,10 +601,12 @@ void RemoveInstalledHooks() noexcept {
   }
 }
 
-void RenderImGuiFrame(IDXGISwapChain *pSwapChain) {
+void RenderImGuiFrame(IDXGISwapChain *pSwapChain,
+                      std::atomic<bool> &loggedFirstPresent,
+                      const char *entryPoint) {
   HWND newlyReadyWindow = nullptr;
 
-  if (!g_loggedFirstDx12Present.exchange(true, std::memory_order_acq_rel)) {
+  if (!loggedFirstPresent.exchange(true, std::memory_order_acq_rel)) {
     HWND hwnd = g_gameWindow.load(std::memory_order_acquire);
     if (hwnd == nullptr && pSwapChain != nullptr) {
       DXGI_SWAP_CHAIN_DESC desc{};
@@ -566,7 +614,8 @@ void RenderImGuiFrame(IDXGISwapChain *pSwapChain) {
         hwnd = desc.OutputWindow;
       }
     }
-    LogMsg("INFO", "First DX12 Present hit, HWND=" + FormatHwndHex(hwnd));
+    LogMsg("INFO", std::string("First DX12 ") + entryPoint +
+                       " hit, HWND=" + FormatHwndHex(hwnd));
   }
 
   {
@@ -699,6 +748,34 @@ void STDMETHODCALLTYPE DetourExecuteCommandLists(
   }
 }
 
+void RenderImGuiFrameSafely(IDXGISwapChain *pSwapChain,
+                            std::atomic<bool> &loggedFirstPresent,
+                            const char *entryPoint) {
+  PresentHookGuard guard;
+  if (!guard.Acquired()) {
+    return;
+  }
+
+  try {
+    RenderImGuiFrame(pSwapChain, loggedFirstPresent, entryPoint);
+  } catch (const std::exception &ex) {
+    g_bypassed.store(true, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(g_renderMutex);
+      CleanupImGuiAndDeviceLocked();
+    }
+    LogBypassWarning(std::string("Exception during render frame: ") +
+                     ex.what());
+  } catch (...) {
+    g_bypassed.store(true, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(g_renderMutex);
+      CleanupImGuiAndDeviceLocked();
+    }
+    LogBypassWarning("Unknown exception during render frame.");
+  }
+}
+
 HRESULT STDMETHODCALLTYPE DetourPresent(IDXGISwapChain *pSwapChain,
                                         UINT syncInterval, UINT flags) {
   const FnPresent orig = g_origPresent;
@@ -708,27 +785,26 @@ HRESULT STDMETHODCALLTYPE DetourPresent(IDXGISwapChain *pSwapChain,
 
   if (!g_bypassed.load(std::memory_order_acquire) &&
       !g_shuttingDown.load(std::memory_order_acquire)) {
-    try {
-      RenderImGuiFrame(pSwapChain);
-    } catch (const std::exception &ex) {
-      g_bypassed.store(true, std::memory_order_release);
-      {
-        std::lock_guard<std::mutex> lock(g_renderMutex);
-        CleanupImGuiAndDeviceLocked();
-      }
-      LogBypassWarning(std::string("Exception during render frame: ") +
-                       ex.what());
-    } catch (...) {
-      g_bypassed.store(true, std::memory_order_release);
-      {
-        std::lock_guard<std::mutex> lock(g_renderMutex);
-        CleanupImGuiAndDeviceLocked();
-      }
-      LogBypassWarning("Unknown exception during render frame.");
-    }
+    RenderImGuiFrameSafely(pSwapChain, g_loggedFirstDx12Present, "Present");
   }
 
   return orig(pSwapChain, syncInterval, flags);
+}
+
+HRESULT STDMETHODCALLTYPE DetourPresent1(
+    IDXGISwapChain1 *pSwapChain, UINT syncInterval, UINT flags,
+    const DXGI_PRESENT_PARAMETERS *pPresentParameters) {
+  const FnPresent1 orig = g_origPresent1;
+  if (orig == nullptr) {
+    return E_FAIL;
+  }
+
+  if (!g_bypassed.load(std::memory_order_acquire) &&
+      !g_shuttingDown.load(std::memory_order_acquire)) {
+    RenderImGuiFrameSafely(pSwapChain, g_loggedFirstDx12Present1, "Present1");
+  }
+
+  return orig(pSwapChain, syncInterval, flags, pPresentParameters);
 }
 
 HRESULT STDMETHODCALLTYPE DetourResizeBuffers(IDXGISwapChain *pSwapChain,
@@ -775,14 +851,16 @@ bool Initialize(LogCallback logger) {
   g_bypassed.store(false, std::memory_order_release);
   g_loggedCapturedQueue.store(false, std::memory_order_release);
   g_loggedFirstDx12Present.store(false, std::memory_order_release);
+  g_loggedFirstDx12Present1.store(false, std::memory_order_release);
 
   try {
     void *presentAddr = nullptr;
+    void *present1Addr = nullptr;
     void *resizeBuffersAddr = nullptr;
     void *execCmdListsAddr = nullptr;
     HRESULT dx12Hr = E_FAIL;
 
-    if (!QueryDummyDx12Vtables(&presentAddr, &resizeBuffersAddr,
+    if (!QueryDummyDx12Vtables(&presentAddr, &present1Addr, &resizeBuffersAddr,
                                &execCmdListsAddr, &dx12Hr)) {
       g_bypassed.store(true, std::memory_order_release);
       g_initialized.store(true, std::memory_order_release);
@@ -819,6 +897,21 @@ bool Initialize(LogCallback logger) {
     g_targetPresent = presentAddr;
     g_presentHooked = true;
 
+    const MH_STATUS createPresent1 =
+        MH_CreateHook(present1Addr, reinterpret_cast<void *>(&DetourPresent1),
+                      reinterpret_cast<void **>(&g_origPresent1));
+    if (createPresent1 != MH_OK) {
+      RemoveInstalledHooks();
+      g_bypassed.store(true, std::memory_order_release);
+      g_initialized.store(true, std::memory_order_release);
+      LogBypassWarning(
+          "MH_CreateHook failed for IDXGISwapChain1::Present1 (status=" +
+          std::to_string(static_cast<int>(createPresent1)) + ").");
+      return false;
+    }
+    g_targetPresent1 = present1Addr;
+    g_present1Hooked = true;
+
     const MH_STATUS createResize = MH_CreateHook(
         resizeBuffersAddr, reinterpret_cast<void *>(&DetourResizeBuffers),
         reinterpret_cast<void **>(&g_origResizeBuffers));
@@ -851,10 +944,12 @@ bool Initialize(LogCallback logger) {
     g_executeCommandListsHooked = true;
 
     const MH_STATUS enablePresent = MH_EnableHook(g_targetPresent);
+    const MH_STATUS enablePresent1 = MH_EnableHook(g_targetPresent1);
     const MH_STATUS enableResize = MH_EnableHook(g_targetResizeBuffers);
     const MH_STATUS enableExec = MH_EnableHook(g_targetExecuteCommandLists);
 
-    if (enablePresent != MH_OK || enableResize != MH_OK ||
+    if (enablePresent != MH_OK || enablePresent1 != MH_OK ||
+        enableResize != MH_OK ||
         enableExec != MH_OK) {
       RemoveInstalledHooks();
       g_bypassed.store(true, std::memory_order_release);
@@ -864,8 +959,8 @@ bool Initialize(LogCallback logger) {
     }
 
     g_initialized.store(true, std::memory_order_release);
-    LogMsg("INFO", "DX12 render hook installed (Present #8, ResizeBuffers "
-                   "#13, ExecuteCommandLists #10).");
+    LogMsg("INFO", "DX12 render hook installed (Present #8, Present1 #22, "
+                   "ResizeBuffers #13, ExecuteCommandLists #10).");
     return true;
   } catch (const std::exception &ex) {
     RemoveInstalledHooks();
