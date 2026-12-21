@@ -4,6 +4,7 @@
 #include <string>
 
 #include "gas_logic.h"
+#include "vehicle_control_gate.h"
 
 namespace SmoothGas::InputHook {
 
@@ -30,5 +31,10 @@ void NotifyFocusLost() noexcept;
 
 // Emergency register reset (cancels cruise and zeroes throttle).
 void EmergencyReset() noexcept;
+
+VehicleControlSnapshot GetVehicleControlSnapshot() noexcept;
+VehicleControlState GetVehicleControlState() noexcept;
+bool IsVehicleControlSnapshotCurrent(const VehicleControlSnapshot& snapshot) noexcept;
+VehicleControlTransition PublishVehicleControlState(VehicleControlState state);
 
 }  // namespace SmoothGas::InputHook

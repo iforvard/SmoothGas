@@ -21,6 +21,7 @@
 #include "overlay_skins.h"
 #include "render_hook.h"
 #include "trainer_menu.h"
+#include "vehicle_detection.h"
 
 #ifndef SMOOTHGAS_VERSION_STR
 #define SMOOTHGAS_VERSION_STR "0.1.0"
@@ -151,6 +152,13 @@ DWORD WINAPI InitThread(LPVOID lpParam) {
         LogLine("ERROR", "Input hooking module failed to initialize.");
     }
 
+    (void)SmoothGas::VehicleDetection::Initialize(
+        hModule,
+        [](const char* level, const std::string& message) {
+            LogLine(level, message);
+        }
+    );
+
     // Step 4: Prepare trainer menu, WndProc input isolation, and render callbacks.
     SmoothGas::TrainerMenu::Initialize(
         [](const char* level, const std::string& message) {
@@ -186,6 +194,7 @@ DWORD WINAPI InitThread(LPVOID lpParam) {
     // then shut down render and input hooks in reverse initialization order.
     SmoothGas::TrainerMenu::Shutdown();
     SmoothGas::RenderHook::Shutdown();
+    SmoothGas::VehicleDetection::Shutdown();
     SmoothGas::InputHook::Shutdown();
     LogLine("INFO", "SmoothGas worker thread shutting down cleanly.");
     g_threadExited.store(true, std::memory_order_release);

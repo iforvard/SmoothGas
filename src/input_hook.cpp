@@ -104,6 +104,7 @@ bool g_gameInputGetCurrentReadingHooked = false;
 bool g_gameInputGetGamepadStateHooked = false;
 LogCallback g_logger;
 GasLogicStateMachine g_stateMachine;
+VehicleControlGate g_vehicleControlGate;
 
 thread_local bool t_inXInputHook = false;
 thread_local bool t_inGameInputHook = false;
@@ -133,6 +134,32 @@ void LogMsg(const char* level, const std::string& message) {
     }
 }
 
+const char* VehicleControlStateName(VehicleControlState state) noexcept {
+    switch (state) {
+        case VehicleControlState::Driver:
+            return "driver";
+        case VehicleControlState::NotDriver:
+            return "not-driver";
+        case VehicleControlState::Unknown:
+        default:
+            return "unknown";
+    }
+}
+
+uint64_t MonotonicMilliseconds() noexcept {
+    return GetTickCount64();
+}
+
+void LogVehicleControlTransition(const VehicleControlTransition& transition) {
+    if (!transition.changed) {
+        return;
+    }
+    const char* level = transition.current == VehicleControlState::Unknown ? "WARN" : "INFO";
+    LogMsg(level, std::string("Vehicle control state changed from ") +
+                      VehicleControlStateName(transition.previous) + " to " +
+                      VehicleControlStateName(transition.current) + ".");
+}
+
 void LogGameInputWarningOnce(const std::string& message) {
     if (!g_loggedGameInputWarning.exchange(true, std::memory_order_acq_rel)) {
         LogMsg("WARN", message);
@@ -159,6 +186,12 @@ uint8_t ProcessGasInput(uint8_t rawRightTrigger, uint8_t rawLeftTrigger, const C
 }
 
 void ProcessXInputGamepad(DWORD dwUserIndex, XINPUT_GAMEPAD& gamepad) {
+    const VehicleControlSnapshot snapshot =
+        g_vehicleControlGate.Read(MonotonicMilliseconds());
+    if (snapshot.state != VehicleControlState::Driver) {
+        return;
+    }
+
     std::lock_guard<std::mutex> backendLock(g_backendMutex);
     if (g_gameInputActive.load(std::memory_order_acquire)) {
         return;
@@ -180,8 +213,23 @@ void ProcessXInputGamepad(DWORD dwUserIndex, XINPUT_GAMEPAD& gamepad) {
         }
     }
 
-    const uint8_t computedGas = ProcessGasInput(gamepad.bRightTrigger, gamepad.bLeftTrigger, cfg);
-    gamepad.bRightTrigger = computedGas;
+    uint8_t computedGas = gamepad.bRightTrigger;
+    const bool processed = VehicleControlGate::ApplyOnlyWhenDriver(
+        snapshot,
+        gamepad,
+        [&](XINPUT_GAMEPAD& sample) {
+            computedGas = ProcessGasInput(sample.bRightTrigger, sample.bLeftTrigger, cfg);
+            sample.bRightTrigger = computedGas;
+        },
+        [](const VehicleControlSnapshot& prior) {
+            return IsVehicleControlSnapshotCurrent(prior);
+        });
+    if (!processed) {
+        if (snapshot.state == VehicleControlState::Driver) {
+            g_stateMachine.EmergencyReset();
+        }
+        return;
+    }
     g_xinputProcessedAny.store(true, std::memory_order_release);
     if (!g_loggedXInputOutput.exchange(true, std::memory_order_acq_rel)) {
         LogMsg("INFO", "XInputGetState delivered smoothed right trigger=" +
@@ -384,6 +432,12 @@ bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
         return result;
     }
 
+    const VehicleControlSnapshot snapshot =
+        g_vehicleControlGate.Read(MonotonicMilliseconds());
+    if (snapshot.state != VehicleControlState::Driver) {
+        return result;
+    }
+
     uint8_t outputGas = GameInputTriggerToByte(state->rightTrigger);
     {
         std::lock_guard<std::mutex> backendLock(g_backendMutex);
@@ -391,14 +445,28 @@ bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
             return result;
         }
 
-        if (!g_skipFirstGameInputState.exchange(false, std::memory_order_acq_rel)) {
-            const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
-            outputGas = ProcessGasInput(
-                GameInputTriggerToByte(state->rightTrigger),
-                GameInputTriggerToByte(state->leftTrigger),
-                cfg);
+        const bool processed = VehicleControlGate::ApplyOnlyWhenDriver(
+            snapshot,
+            *state,
+            [&](GameInputGamepadStateAbi& sample) {
+                if (!g_skipFirstGameInputState.exchange(false, std::memory_order_acq_rel)) {
+                    const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
+                    outputGas = ProcessGasInput(
+                        GameInputTriggerToByte(sample.rightTrigger),
+                        GameInputTriggerToByte(sample.leftTrigger),
+                        cfg);
+                }
+                ApplyGasToGameInputState(sample, outputGas);
+            },
+            [](const VehicleControlSnapshot& prior) {
+                return IsVehicleControlSnapshotCurrent(prior);
+            });
+        if (!processed) {
+            if (snapshot.state == VehicleControlState::Driver) {
+                g_stateMachine.EmergencyReset();
+            }
+            return result;
         }
-        ApplyGasToGameInputState(*state, outputGas);
     }
 
     if (!g_loggedGameInputOutput.exchange(true, std::memory_order_acq_rel)) {
@@ -766,6 +834,9 @@ bool Initialize(LogCallback logger) {
 
 void Shutdown() {
     if (!g_initialized.exchange(false, std::memory_order_acq_rel)) {
+        const VehicleControlTransition transition = g_vehicleControlGate.Invalidate(
+            [] { g_stateMachine.EmergencyReset(); });
+        LogVehicleControlTransition(transition);
         return;
     }
 
@@ -783,7 +854,9 @@ void Shutdown() {
     }
 
     g_gameInputActive.store(false, std::memory_order_release);
-    g_stateMachine.EmergencyReset();
+    const VehicleControlTransition transition = g_vehicleControlGate.Invalidate(
+        [] { g_stateMachine.EmergencyReset(); });
+    LogVehicleControlTransition(transition);
 
     if (g_gameInputGetGamepadStateHooked && g_gameInputGetGamepadStateTarget != nullptr) {
         MH_DisableHook(g_gameInputGetGamepadStateTarget);
@@ -846,11 +919,36 @@ bool IsMenuOpen() noexcept {
 }
 
 void NotifyFocusLost() noexcept {
-    g_stateMachine.OnFocusLost();
+    const VehicleControlTransition transition = g_vehicleControlGate.Invalidate(
+        [] { g_stateMachine.OnFocusLost(); });
+    LogVehicleControlTransition(transition);
 }
 
 void EmergencyReset() noexcept {
     g_stateMachine.EmergencyReset();
+}
+
+VehicleControlSnapshot GetVehicleControlSnapshot() noexcept {
+    return g_vehicleControlGate.Read(MonotonicMilliseconds());
+}
+
+VehicleControlState GetVehicleControlState() noexcept {
+    return GetVehicleControlSnapshot().state;
+}
+
+bool IsVehicleControlSnapshotCurrent(const VehicleControlSnapshot& snapshot) noexcept {
+    const VehicleControlSnapshot current = GetVehicleControlSnapshot();
+    return current.state == VehicleControlState::Driver &&
+           current.generation == snapshot.generation;
+}
+
+VehicleControlTransition PublishVehicleControlState(VehicleControlState state) {
+    const VehicleControlTransition transition = g_vehicleControlGate.Publish(
+        state,
+        MonotonicMilliseconds(),
+        [] { g_stateMachine.EmergencyReset(); });
+    LogVehicleControlTransition(transition);
+    return transition;
 }
 
 }  // namespace SmoothGas::InputHook

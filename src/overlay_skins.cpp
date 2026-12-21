@@ -535,6 +535,12 @@ void HandleDragAndDrop(ImDrawList* draw, const OverlayBounds& bounds, bool menuO
 }  // namespace
 
 void Render() {
+    if (InputHook::GetVehicleControlState() != VehicleControlState::Driver) {
+        g_isDragging = false;
+        g_dragMoved = false;
+        return;
+    }
+
     const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
     if (!cfg.showOverlay) {
         g_isDragging = false;

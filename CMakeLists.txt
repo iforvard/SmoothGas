@@ -59,6 +59,7 @@ set(SMOOTHGAS_SOURCES
     src/render_hook.cpp
     src/trainer_menu.cpp
     src/overlay_skins.cpp
+    src/vehicle_detection.cpp
 )
 
 set(SMOOTHGAS_HEADERS
@@ -69,6 +70,8 @@ set(SMOOTHGAS_HEADERS
     src/render_hook.h
     src/trainer_menu.h
     src/overlay_skins.h
+    src/vehicle_control_gate.h
+    src/vehicle_detection.h
 )
 
 add_library(SmoothGas SHARED

@@ -4,7 +4,8 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
 
 ## Key Features
 
-- **Zero Memory Offsets**: Operates strictly as an OS-level input pre-processing adapter by intercepting GameInput gamepad readings (with XInput `XInputGetState` / `XInputGetStateEx` as a fallback) and DirectX 12 `IDXGISwapChain` APIs (`Present` / `Present1` / `ResizeBuffers`). No static or dynamic game-memory signatures or pointers are used.
+- **Zero Memory Offsets**: Intercepts GameInput readings (with XInput `XInputGetState` / `XInputGetStateEx` as a fallback) and DirectX 12 `IDXGISwapChain` APIs. Vehicle status uses ViceHook's documented script-thread/native API when available; no game-memory signatures or pointers are used.
+- **Driver-Only Control Gate**: Smoothing, cruise control and the throttle HUD activate only after the script-thread query confirms the player occupies the driver's seat. Without a compatible ViceHook runtime or a valid query, gamepad input passes through unchanged and the HUD stays hidden.
 - **Digital-to-Analog Throttle Pipeline**:
   - **Coast & Catch-up (Default)**: Smooth throttle ramp-up on press and a configurable smooth fall on release so re-engaging throttle resumes seamlessly.
   - **Linear Smooth**: Ramps up and drops down synchronously with throttle release.
@@ -42,6 +43,8 @@ The easiest way to use SmoothGas is to download a pre-built release package (bui
 3. Copy `SmoothGas.asi` into your GTA VI VODKA launcher `mods/` directory.
 4. *(Optional)* Copy `SmoothGas.ini` into the same `mods/` directory. If omitted, SmoothGas auto-generates a default `SmoothGas.ini` on first launch.
 5. Launch the game and press **`F8`** to open the in-game trainer menu. Check `SmoothGas.log` in the `mods/` directory for startup diagnostics.
+
+Vehicle-controlled smoothing requires the ViceHook ASI host used by the VODKA mod loader. If that host or its native API is unavailable, SmoothGas safely leaves GameInput/XInput readings unchanged.
 
 ## Build From Source (Windows x64)
 

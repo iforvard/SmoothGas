@@ -281,6 +281,7 @@ void GasLogicStateMachine::ResetInternalLocked() noexcept {
     lockedGas_ = 0.0f;
     cruiseState_ = CruiseState::None;
     activePresetIndex_ = -1;
+    lastPresetIndex_ = -1;
     activePresetValue_ = 0;
     isCoasting_ = false;
     prevGasActive_ = false;
