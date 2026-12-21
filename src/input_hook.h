@@ -9,9 +9,8 @@ namespace SmoothGas::InputHook {
 
 using LogCallback = std::function<void(const char* level, const std::string& message)>;
 
-// Initializes MinHook and installs trampoline hooks for XInputGetState and
-// XInputGetStateEx across available XInput DLLs (1_4, 1_3, 9_1_0).
-// Zero memory offsets: strictly intercepts documented/ordinal WinAPI exports.
+// Hooks GameInput gamepad readings when available and retains XInput as a
+// fallback across XInput DLLs (1_4, 1_3, 9_1_0). No game memory offsets.
 bool Initialize(LogCallback logger = nullptr);
 
 // Disables and removes all installed XInput hooks.

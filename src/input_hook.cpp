@@ -9,9 +9,13 @@
 
 #include <windows.h>
 #include <xinput.h>
+#include <tlhelp32.h>
 
 #include <array>
+#include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -19,6 +23,7 @@
 
 #include "MinHook.h"
 #include "config.h"
+#include "gameinput_state.h"
 
 namespace SmoothGas::InputHook {
 namespace {
@@ -32,6 +37,11 @@ struct XInputStateEx {
 
 using FnXInputGetState = DWORD(WINAPI*)(DWORD dwUserIndex, XINPUT_STATE* pState);
 using FnXInputGetStateEx = DWORD(WINAPI*)(DWORD dwUserIndex, XInputStateEx* pState);
+using FnGameInputCreate = HRESULT(WINAPI*)(void** gameInput);
+using FnGameInputGetCurrentReading =
+    HRESULT(STDMETHODCALLTYPE*)(void* self, uint32_t inputKind, void* device, void** reading);
+using FnGameInputGetGamepadState =
+    bool(STDMETHODCALLTYPE*)(void* self, GameInputGamepadStateAbi* state);
 
 constexpr std::array<const wchar_t*, 3> kXInputDllNames = {
     L"xinput1_4.dll",
@@ -47,6 +57,11 @@ constexpr std::array<const char*, 3> kXInputDllLogs = {
 
 constexpr std::size_t kMaxDllSlots = kXInputDllNames.size();
 constexpr WORD kOrdinalXInputGetStateEx = 100;
+constexpr WORD kOrdinalGameInputCreate = 1;
+// GameInput v0 SDK interface ordering: GetCurrentReading is slot 4 and
+// IGameInputReading::GetGamepadState is slot 22.
+constexpr std::size_t kGameInputGetCurrentReadingVtableIndex = 4;
+constexpr std::size_t kGameInputReadingGetGamepadStateVtableIndex = 22;
 
 struct HookSlot {
     const wchar_t* dllName = nullptr;
@@ -60,15 +75,52 @@ struct HookSlot {
 };
 
 std::mutex g_hookMutex;
+std::mutex g_gameInputHookMutex;
+std::mutex g_backendMutex;
 std::array<HookSlot, kMaxDllSlots> g_slots{};
 bool g_minHookInitializedByUs = false;
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_menuOpen{false};
 std::atomic<DWORD> g_activeUserIndex{0};
+std::atomic<bool> g_gameInputActive{false};
+std::atomic<bool> g_xinputProcessedAny{false};
+std::atomic<bool> g_skipFirstGameInputState{false};
+std::atomic<bool> g_loggedXInputOutput{false};
+std::atomic<bool> g_loggedGameInputOutput{false};
+std::atomic<bool> g_loggedGameInputAttach{false};
+std::atomic<bool> g_loggedGameInputWarning{false};
+HANDLE g_gameInputWatchStopEvent = nullptr;
+HANDLE g_gameInputWatchThread = nullptr;
+HMODULE g_gameInputModuleAttempted = nullptr;
+void* g_gameInputCreateTarget = nullptr;
+void* g_gameInputImportAttemptedTarget = nullptr;
+void* g_gameInputGetCurrentReadingTarget = nullptr;
+void* g_gameInputGetGamepadStateTarget = nullptr;
+FnGameInputCreate g_origGameInputCreate = nullptr;
+FnGameInputGetCurrentReading g_origGameInputGetCurrentReading = nullptr;
+FnGameInputGetGamepadState g_origGameInputGetGamepadState = nullptr;
+bool g_gameInputCreateHooked = false;
+bool g_gameInputGetCurrentReadingHooked = false;
+bool g_gameInputGetGamepadStateHooked = false;
 LogCallback g_logger;
 GasLogicStateMachine g_stateMachine;
 
 thread_local bool t_inXInputHook = false;
+thread_local bool t_inGameInputHook = false;
+
+bool TryHookGameInputModule(HMODULE hMod);
+bool TryHookGameInputImport();
+HRESULT WINAPI DetourGameInputCreate(void** gameInput);
+HRESULT STDMETHODCALLTYPE DetourGameInputGetCurrentReading(
+    void* self,
+    uint32_t inputKind,
+    void* device,
+    void** reading
+);
+bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
+    void* self,
+    GameInputGamepadStateAbi* state
+);
 
 void LogMsg(const char* level, const std::string& message) {
     LogCallback cb;
@@ -81,6 +133,12 @@ void LogMsg(const char* level, const std::string& message) {
     }
 }
 
+void LogGameInputWarningOnce(const std::string& message) {
+    if (!g_loggedGameInputWarning.exchange(true, std::memory_order_acq_rel)) {
+        LogMsg("WARN", message);
+    }
+}
+
 bool IsVirtualKeyDown(uint32_t vk) noexcept {
     if (vk == 0) {
         return false;
@@ -88,7 +146,24 @@ bool IsVirtualKeyDown(uint32_t vk) noexcept {
     return (GetAsyncKeyState(static_cast<int>(vk & 0xFFu)) & 0x8000) != 0;
 }
 
+uint8_t ProcessGasInput(uint8_t rawRightTrigger, uint8_t rawLeftTrigger, const ConfigData& cfg) {
+    GasInputFrame frame{};
+    frame.rawRightTrigger = rawRightTrigger;
+    frame.rawLeftTrigger = rawLeftTrigger;
+    frame.primaryGasKeyDown = IsVirtualKeyDown(cfg.gasKeyVirtualCode);
+    frame.secondaryGasKeyDown = IsVirtualKeyDown(cfg.secondaryGasKeyVirtualCode);
+    frame.brakeKeyDown = IsVirtualKeyDown(cfg.brakeKeyVirtualCode);
+    frame.menuOpen = g_menuOpen.load(std::memory_order_acquire);
+    frame.killSwitchPressed = IsVirtualKeyDown(cfg.emergencyDisengageKey);
+    return g_stateMachine.Update(frame, cfg);
+}
+
 void ProcessXInputGamepad(DWORD dwUserIndex, XINPUT_GAMEPAD& gamepad) {
+    std::lock_guard<std::mutex> backendLock(g_backendMutex);
+    if (g_gameInputActive.load(std::memory_order_acquire)) {
+        return;
+    }
+
     const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
 
     // Follow active controller slot automatically if another slot reports trigger input.
@@ -105,17 +180,13 @@ void ProcessXInputGamepad(DWORD dwUserIndex, XINPUT_GAMEPAD& gamepad) {
         }
     }
 
-    GasInputFrame frame{};
-    frame.rawRightTrigger = gamepad.bRightTrigger;
-    frame.rawLeftTrigger = gamepad.bLeftTrigger;
-    frame.primaryGasKeyDown = IsVirtualKeyDown(cfg.gasKeyVirtualCode);
-    frame.secondaryGasKeyDown = IsVirtualKeyDown(cfg.secondaryGasKeyVirtualCode);
-    frame.brakeKeyDown = IsVirtualKeyDown(cfg.brakeKeyVirtualCode);
-    frame.menuOpen = g_menuOpen.load(std::memory_order_acquire);
-    frame.killSwitchPressed = IsVirtualKeyDown(cfg.emergencyDisengageKey);
-
-    const uint8_t computedGas = g_stateMachine.Update(frame, cfg);
+    const uint8_t computedGas = ProcessGasInput(gamepad.bRightTrigger, gamepad.bLeftTrigger, cfg);
     gamepad.bRightTrigger = computedGas;
+    g_xinputProcessedAny.store(true, std::memory_order_release);
+    if (!g_loggedXInputOutput.exchange(true, std::memory_order_acq_rel)) {
+        LogMsg("INFO", "XInputGetState delivered smoothed right trigger=" +
+                           std::to_string(static_cast<unsigned>(computedGas)) + "/255.");
+    }
 }
 
 template <std::size_t SlotIndex>
@@ -190,6 +261,166 @@ bool InstallHookOnTarget(void* target, void* detour, void** original, const char
     return true;
 }
 
+bool HookVtableMethod(
+    void* instance,
+    std::size_t methodIndex,
+    void* detour,
+    void** original,
+    void*& target,
+    bool& hooked,
+    const char* label
+) {
+    if (instance == nullptr) {
+        return false;
+    }
+
+    void** vtable = *reinterpret_cast<void***>(instance);
+    if (vtable == nullptr || vtable[methodIndex] == nullptr) {
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(g_gameInputHookMutex);
+    if (hooked) {
+        return target == vtable[methodIndex];
+    }
+
+    target = vtable[methodIndex];
+    if (!InstallHookOnTarget(target, detour, original, label)) {
+        target = nullptr;
+        return false;
+    }
+    hooked = true;
+    return true;
+}
+
+bool HookGameInputReading(void* reading) {
+    return HookVtableMethod(
+        reading,
+        kGameInputReadingGetGamepadStateVtableIndex,
+        reinterpret_cast<void*>(&DetourGameInputGetGamepadState),
+        reinterpret_cast<void**>(&g_origGameInputGetGamepadState),
+        g_gameInputGetGamepadStateTarget,
+        g_gameInputGetGamepadStateHooked,
+        "GameInput IGameInputReading::GetGamepadState");
+}
+
+bool HookGameInputInterface(void* gameInput) {
+    return HookVtableMethod(
+        gameInput,
+        kGameInputGetCurrentReadingVtableIndex,
+        reinterpret_cast<void*>(&DetourGameInputGetCurrentReading),
+        reinterpret_cast<void**>(&g_origGameInputGetCurrentReading),
+        g_gameInputGetCurrentReadingTarget,
+        g_gameInputGetCurrentReadingHooked,
+        "GameInput IGameInput::GetCurrentReading");
+}
+
+HRESULT WINAPI DetourGameInputCreate(void** gameInput) {
+    const FnGameInputCreate orig = g_origGameInputCreate;
+    if (orig == nullptr) {
+        return E_FAIL;
+    }
+
+    const HRESULT result = orig(gameInput);
+    if (SUCCEEDED(result) && gameInput != nullptr && *gameInput != nullptr) {
+        if (HookGameInputInterface(*gameInput)) {
+            std::lock_guard<std::mutex> backendLock(g_backendMutex);
+            if (!g_gameInputActive.load(std::memory_order_relaxed)) {
+                g_skipFirstGameInputState.store(
+                    g_xinputProcessedAny.load(std::memory_order_acquire),
+                    std::memory_order_release);
+                g_gameInputActive.store(true, std::memory_order_release);
+            }
+            if (!g_loggedGameInputAttach.exchange(true, std::memory_order_acq_rel)) {
+                LogMsg("INFO", "GameInput backend attached through GameInputCreate.");
+            }
+        } else {
+            LogGameInputWarningOnce("GameInput interface hook unavailable; retaining XInput fallback.");
+        }
+    }
+    return result;
+}
+
+HRESULT STDMETHODCALLTYPE DetourGameInputGetCurrentReading(
+    void* self,
+    uint32_t inputKind,
+    void* device,
+    void** reading
+) {
+    const FnGameInputGetCurrentReading orig = g_origGameInputGetCurrentReading;
+    if (orig == nullptr) {
+        return E_FAIL;
+    }
+
+    const HRESULT result = orig(self, inputKind, device, reading);
+    if (SUCCEEDED(result) && reading != nullptr && *reading != nullptr &&
+        !HookGameInputReading(*reading)) {
+        g_gameInputActive.store(false, std::memory_order_release);
+        LogGameInputWarningOnce("GameInput reading hook unavailable; retaining XInput fallback.");
+    }
+    return result;
+}
+
+bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
+    void* self,
+    GameInputGamepadStateAbi* state
+) {
+    const FnGameInputGetGamepadState orig = g_origGameInputGetGamepadState;
+    if (orig == nullptr) {
+        return false;
+    }
+
+    if (t_inGameInputHook) {
+        return orig(self, state);
+    }
+
+    // GameInput readings are event snapshots and may keep the same timestamp
+    // across many frame polls. Do not cache them: the time-based throttle and
+    // keyboard keys sampled outside GameInput must update on each getter call.
+    t_inGameInputHook = true;
+    const bool result = orig(self, state);
+    t_inGameInputHook = false;
+    if (!result || state == nullptr) {
+        return result;
+    }
+
+    uint8_t outputGas = GameInputTriggerToByte(state->rightTrigger);
+    {
+        std::lock_guard<std::mutex> backendLock(g_backendMutex);
+        if (!g_gameInputActive.load(std::memory_order_acquire)) {
+            return result;
+        }
+
+        if (!g_skipFirstGameInputState.exchange(false, std::memory_order_acq_rel)) {
+            const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
+            outputGas = ProcessGasInput(
+                GameInputTriggerToByte(state->rightTrigger),
+                GameInputTriggerToByte(state->leftTrigger),
+                cfg);
+        }
+        ApplyGasToGameInputState(*state, outputGas);
+    }
+
+    if (!g_loggedGameInputOutput.exchange(true, std::memory_order_acq_rel)) {
+        LogMsg("INFO", "GameInput IGameInputReading::GetGamepadState delivered right trigger=" +
+                           std::to_string(outputGas) + "/255.");
+    }
+    return result;
+}
+
+DWORD WINAPI GameInputWatchThreadProc(LPVOID) {
+    while (WaitForSingleObject(g_gameInputWatchStopEvent, 25) == WAIT_TIMEOUT) {
+        HMODULE module = GetModuleHandleW(L"gameinput.dll");
+        if (module != nullptr && TryHookGameInputModule(module)) {
+            return 0;
+        }
+        if (TryHookGameInputImport()) {
+            return 0;
+        }
+    }
+    return 0;
+}
+
 bool TryHookModule(std::size_t idx, HMODULE hMod) {
     if (!hMod) {
         return false;
@@ -236,6 +467,211 @@ bool TryHookModule(std::size_t idx, HMODULE hMod) {
     return anyHooked;
 }
 
+bool TryHookGameInputModule(HMODULE hMod) {
+    if (hMod == nullptr || g_gameInputModuleAttempted == hMod) {
+        return g_gameInputCreateHooked;
+    }
+    g_gameInputModuleAttempted = hMod;
+
+    void* create = reinterpret_cast<void*>(
+        GetProcAddress(hMod, MAKEINTRESOURCEA(kOrdinalGameInputCreate)));
+    if (create == nullptr) {
+        create = reinterpret_cast<void*>(GetProcAddress(hMod, "GameInputCreate"));
+    }
+    if (create == nullptr) {
+        LogMsg("WARN", "gameinput.dll is loaded but GameInputCreate was not found; keeping XInput fallback.");
+        return false;
+    }
+
+    std::lock_guard<std::mutex> lock(g_gameInputHookMutex);
+    if (g_gameInputCreateHooked) {
+        return true;
+    }
+    g_gameInputCreateTarget = create;
+    if (!InstallHookOnTarget(
+            create,
+            reinterpret_cast<void*>(&DetourGameInputCreate),
+            reinterpret_cast<void**>(&g_origGameInputCreate),
+            "gameinput.dll::GameInputCreate")) {
+        g_gameInputCreateTarget = nullptr;
+        return false;
+    }
+    g_gameInputCreateHooked = true;
+    LogMsg("INFO", "Hooked gameinput.dll::GameInputCreate.");
+    return true;
+}
+
+bool IsExecutableAddress(const void* address) {
+    MEMORY_BASIC_INFORMATION memoryInfo{};
+    if (address == nullptr || VirtualQuery(address, &memoryInfo, sizeof(memoryInfo)) == 0 ||
+        memoryInfo.State != MEM_COMMIT) {
+        return false;
+    }
+    const DWORD protection = memoryInfo.Protect & 0xFFu;
+    return protection == PAGE_EXECUTE || protection == PAGE_EXECUTE_READ ||
+        protection == PAGE_EXECUTE_READWRITE || protection == PAGE_EXECUTE_WRITECOPY;
+}
+
+bool EqualsAsciiIgnoreCase(const char* lhs, const char* rhs, std::size_t maxLength) {
+    if (lhs == nullptr || rhs == nullptr) {
+        return false;
+    }
+    for (std::size_t i = 0; i < maxLength; ++i) {
+        const unsigned char leftChar = static_cast<unsigned char>(lhs[i]);
+        const unsigned char rightChar = static_cast<unsigned char>(rhs[i]);
+        if (std::tolower(leftChar) != std::tolower(rightChar)) {
+            return false;
+        }
+        if (leftChar == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+void* FindGameInputCreateInDescriptor(
+    const uint8_t* base,
+    DWORD imageSize,
+    const IMAGE_IMPORT_DESCRIPTOR& descriptor
+) {
+    if (descriptor.Name == 0 || descriptor.Name >= imageSize ||
+        descriptor.OriginalFirstThunk == 0 || descriptor.FirstThunk == 0 ||
+        descriptor.OriginalFirstThunk >= imageSize || descriptor.FirstThunk >= imageSize ||
+        !EqualsAsciiIgnoreCase(
+            reinterpret_cast<const char*>(base + descriptor.Name),
+            "gameinput.dll",
+            imageSize - descriptor.Name)) {
+        return nullptr;
+    }
+
+    const auto* lookup = reinterpret_cast<const IMAGE_THUNK_DATA64*>(
+        base + descriptor.OriginalFirstThunk);
+    const auto* addressTable = reinterpret_cast<const IMAGE_THUNK_DATA64*>(
+        base + descriptor.FirstThunk);
+    const std::size_t thunkLimit = std::min(
+        (imageSize - descriptor.OriginalFirstThunk) / sizeof(IMAGE_THUNK_DATA64),
+        (imageSize - descriptor.FirstThunk) / sizeof(IMAGE_THUNK_DATA64));
+    for (std::size_t thunkIndex = 0;
+         thunkIndex < thunkLimit && lookup[thunkIndex].u1.AddressOfData != 0;
+         ++thunkIndex) {
+        const IMAGE_THUNK_DATA64& entry = lookup[thunkIndex];
+        if (!IMAGE_SNAP_BY_ORDINAL64(entry.u1.Ordinal) ||
+            IMAGE_ORDINAL64(entry.u1.Ordinal) != kOrdinalGameInputCreate) {
+            continue;
+        }
+
+        void* target = reinterpret_cast<void*>(addressTable[thunkIndex].u1.Function);
+        if (IsExecutableAddress(target)) {
+            return target;
+        }
+    }
+    return nullptr;
+}
+
+void* FindGameInputCreateImport(HMODULE module) {
+    if (module == nullptr) {
+        return nullptr;
+    }
+
+    const auto* base = reinterpret_cast<const uint8_t*>(module);
+    const auto* dosHeader = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    if (dosHeader->e_magic != IMAGE_DOS_SIGNATURE || dosHeader->e_lfanew <= 0) {
+        return nullptr;
+    }
+
+    const auto* ntHeaders = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dosHeader->e_lfanew);
+    if (ntHeaders->Signature != IMAGE_NT_SIGNATURE ||
+        ntHeaders->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC) {
+        return nullptr;
+    }
+
+    const DWORD imageSize = ntHeaders->OptionalHeader.SizeOfImage;
+    const IMAGE_DATA_DIRECTORY imports =
+        ntHeaders->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (imports.VirtualAddress == 0 || imports.Size < sizeof(IMAGE_IMPORT_DESCRIPTOR) ||
+        imports.VirtualAddress > imageSize || imports.Size > imageSize - imports.VirtualAddress) {
+        return nullptr;
+    }
+
+    const auto* descriptors = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
+        base + imports.VirtualAddress);
+    const std::size_t descriptorCount = imports.Size / sizeof(IMAGE_IMPORT_DESCRIPTOR);
+    for (std::size_t i = 0; i < descriptorCount && descriptors[i].Name != 0; ++i) {
+        void* target = FindGameInputCreateInDescriptor(base, imageSize, descriptors[i]);
+        if (target != nullptr) {
+            return target;
+        }
+    }
+
+    // VODKA points the prepared image's import directory at the empty
+    // terminator while retaining the original descriptors immediately before it.
+    if (descriptors[0].Name == 0 && imports.VirtualAddress >= sizeof(IMAGE_IMPORT_DESCRIPTOR)) {
+        DWORD cursor = imports.VirtualAddress;
+        for (std::size_t i = 0; i < 512 && cursor >= sizeof(IMAGE_IMPORT_DESCRIPTOR); ++i) {
+            cursor -= sizeof(IMAGE_IMPORT_DESCRIPTOR);
+            const auto* descriptor = reinterpret_cast<const IMAGE_IMPORT_DESCRIPTOR*>(
+                base + cursor);
+            if (descriptor->Name == 0 || descriptor->Name >= imageSize ||
+                descriptor->FirstThunk == 0 || descriptor->FirstThunk >= imageSize) {
+                break;
+            }
+            void* target = FindGameInputCreateInDescriptor(base, imageSize, *descriptor);
+            if (target != nullptr) {
+                return target;
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool TryHookGameInputImport() {
+    if (g_gameInputCreateHooked) {
+        return true;
+    }
+    const HANDLE snapshot = CreateToolhelp32Snapshot(
+        TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+    if (snapshot == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+
+    MODULEENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    bool hooked = false;
+    if (Module32FirstW(snapshot, &entry)) {
+        do {
+            void* target = FindGameInputCreateImport(entry.hModule);
+            if (target == nullptr) {
+                continue;
+            }
+
+            std::lock_guard<std::mutex> lock(g_gameInputHookMutex);
+            if (g_gameInputCreateHooked) {
+                hooked = true;
+                break;
+            }
+            if (g_gameInputImportAttemptedTarget == target) {
+                break;
+            }
+            g_gameInputImportAttemptedTarget = target;
+            g_gameInputCreateTarget = target;
+            if (InstallHookOnTarget(
+                    target,
+                    reinterpret_cast<void*>(&DetourGameInputCreate),
+                    reinterpret_cast<void**>(&g_origGameInputCreate),
+                    "GameInputCreate import")) {
+                g_gameInputCreateHooked = true;
+                hooked = true;
+                LogMsg("INFO", "Hooked GameInputCreate from a gameinput.dll import.");
+            } else {
+                g_gameInputCreateTarget = nullptr;
+            }
+            break;
+        } while (Module32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return hooked;
+}
+
 }  // namespace
 
 bool Initialize(LogCallback logger) {
@@ -248,6 +684,15 @@ bool Initialize(LogCallback logger) {
         return true;
     }
 
+    g_gameInputActive.store(false, std::memory_order_release);
+    g_xinputProcessedAny.store(false, std::memory_order_release);
+    g_skipFirstGameInputState.store(false, std::memory_order_release);
+    g_loggedXInputOutput.store(false, std::memory_order_release);
+    g_loggedGameInputOutput.store(false, std::memory_order_release);
+    g_loggedGameInputAttach.store(false, std::memory_order_release);
+    g_loggedGameInputWarning.store(false, std::memory_order_release);
+    g_gameInputModuleAttempted = nullptr;
+    g_gameInputImportAttemptedTarget = nullptr;
     const MH_STATUS mhStatus = MH_Initialize();
     if (mhStatus == MH_OK) {
         g_minHookInitializedByUs = true;
@@ -281,18 +726,41 @@ bool Initialize(LogCallback logger) {
         }
     }
 
-    if (hookedModules == 0) {
-        LogMsg("ERROR", "Failed to locate or hook any XInput library.");
-        if (g_minHookInitializedByUs) {
-            MH_Uninitialize();
-            g_minHookInitializedByUs = false;
+    bool gameInputCreateHooked =
+        TryHookGameInputModule(GetModuleHandleW(L"gameinput.dll"));
+    if (!gameInputCreateHooked) {
+        gameInputCreateHooked = TryHookGameInputImport();
+    }
+    bool gameInputWatcherStarted = false;
+
+    if (!gameInputCreateHooked) {
+        g_gameInputWatchStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (g_gameInputWatchStopEvent != nullptr) {
+            g_gameInputWatchThread = CreateThread(
+                nullptr, 0, &GameInputWatchThreadProc, nullptr, 0, nullptr);
+            if (g_gameInputWatchThread == nullptr) {
+                CloseHandle(g_gameInputWatchStopEvent);
+                g_gameInputWatchStopEvent = nullptr;
+                LogMsg("WARN", "Could not start GameInput module watcher; XInput fallback remains active.");
+            } else {
+                gameInputWatcherStarted = true;
+            }
+        } else {
+            LogMsg("WARN", "Could not create GameInput watcher event; XInput fallback remains active.");
         }
-        return false;
     }
 
     g_initialized.store(true, std::memory_order_release);
-    LogMsg("INFO", "Input hooking module initialized (" + std::to_string(hookedModules) +
-                       " XInput module(s) hooked).");
+    LogMsg("INFO", "Input hooks initialized (" + std::to_string(hookedModules) +
+                       " XInput module(s); GameInput " +
+                       (gameInputCreateHooked ? "factory hooked" :
+                        gameInputWatcherStarted ? "module watcher active" :
+                                                  "unavailable; XInput fallback retained") + ").");
+    if (hookedModules == 0 && !gameInputCreateHooked) {
+        LogMsg("WARN", gameInputWatcherStarted
+            ? "No input API is hooked yet; waiting for gameinput.dll while preserving normal startup."
+            : "No input API is hooked; normal startup remains unaffected.");
+    }
     return true;
 }
 
@@ -301,7 +769,45 @@ void Shutdown() {
         return;
     }
 
+    if (g_gameInputWatchStopEvent != nullptr) {
+        SetEvent(g_gameInputWatchStopEvent);
+    }
+    if (g_gameInputWatchThread != nullptr) {
+        WaitForSingleObject(g_gameInputWatchThread, INFINITE);
+        CloseHandle(g_gameInputWatchThread);
+        g_gameInputWatchThread = nullptr;
+    }
+    if (g_gameInputWatchStopEvent != nullptr) {
+        CloseHandle(g_gameInputWatchStopEvent);
+        g_gameInputWatchStopEvent = nullptr;
+    }
+
+    g_gameInputActive.store(false, std::memory_order_release);
     g_stateMachine.EmergencyReset();
+
+    if (g_gameInputGetGamepadStateHooked && g_gameInputGetGamepadStateTarget != nullptr) {
+        MH_DisableHook(g_gameInputGetGamepadStateTarget);
+        MH_RemoveHook(g_gameInputGetGamepadStateTarget);
+    }
+    if (g_gameInputGetCurrentReadingHooked && g_gameInputGetCurrentReadingTarget != nullptr) {
+        MH_DisableHook(g_gameInputGetCurrentReadingTarget);
+        MH_RemoveHook(g_gameInputGetCurrentReadingTarget);
+    }
+    if (g_gameInputCreateHooked && g_gameInputCreateTarget != nullptr) {
+        MH_DisableHook(g_gameInputCreateTarget);
+        MH_RemoveHook(g_gameInputCreateTarget);
+    }
+    g_gameInputGetGamepadStateTarget = nullptr;
+    g_gameInputGetCurrentReadingTarget = nullptr;
+    g_gameInputCreateTarget = nullptr;
+    g_origGameInputGetGamepadState = nullptr;
+    g_origGameInputGetCurrentReading = nullptr;
+    g_origGameInputCreate = nullptr;
+    g_gameInputGetGamepadStateHooked = false;
+    g_gameInputGetCurrentReadingHooked = false;
+    g_gameInputCreateHooked = false;
+    g_gameInputModuleAttempted = nullptr;
+    g_gameInputImportAttemptedTarget = nullptr;
 
     for (HookSlot& slot : g_slots) {
         if (slot.getStateHooked && slot.targetGetState != nullptr) {

@@ -4,11 +4,12 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
 
 ## Key Features
 
-- **Zero Memory Offsets**: Operates strictly as an OS-level input pre-processing adapter by intercepting XInput (`XInputGetState` / `XInputGetStateEx`) and DirectX 12 `IDXGISwapChain` APIs (`Present` / `Present1` / `ResizeBuffers`). No static or dynamic game-memory signatures or pointers are used.
+- **Zero Memory Offsets**: Operates strictly as an OS-level input pre-processing adapter by intercepting GameInput gamepad readings (with XInput `XInputGetState` / `XInputGetStateEx` as a fallback) and DirectX 12 `IDXGISwapChain` APIs (`Present` / `Present1` / `ResizeBuffers`). No static or dynamic game-memory signatures or pointers are used.
 - **Digital-to-Analog Throttle Pipeline**:
-  - **Coast & Catch-up (Default)**: Smooth throttle ramp-up on press; outputs `0` on release for natural coasting while decaying an internal register so re-engaging throttle resumes seamlessly.
+  - **Coast & Catch-up (Default)**: Smooth throttle ramp-up on press and a configurable smooth fall on release so re-engaging throttle resumes seamlessly.
   - **Linear Smooth**: Ramps up and drops down synchronously with throttle release.
   - **Bypass**: Direct 1:1 raw trigger passthrough.
+  - The trainer menu shows acceleration and release times in seconds instead of internal rate units; the release control applies to the selected smooth mode.
 - **Multi-Source Input Aggregation**:
   - Supports **Gamepad RT Only**, **Keyboard Only**, or **Hybrid (Both)**.
   - Configurable primary (`W`), optional secondary (`Up Arrow`), and brake/cancel (`S`) virtual keys via interactive Key-Pickers.
@@ -97,7 +98,7 @@ SmoothGas/
     ├── dllmain.cpp           # Safe DllMain, worker thread, logging, lifecycle
     ├── config.{h,cpp}        # Thread-safe SimpleIni config manager
     ├── gas_logic.{h,cpp}     # Throttle state machine & tap gestures
-    ├── input_hook.{h,cpp}    # Dynamic XInputGetState / XInputGetStateEx hooks
+    ├── input_hook.{h,cpp}    # GameInput reading hooks with XInput fallback
     ├── render_hook.{h,cpp}   # Fail-safe DX12 IDXGISwapChain hook & ImGui host
     ├── trainer_menu.{h,cpp}  # English ImGui trainer menu & WndProc isolation
     └── overlay_skins.{h,cpp} # 4 HUD indicator skins + drag-and-drop

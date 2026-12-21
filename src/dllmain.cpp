@@ -141,7 +141,7 @@ DWORD WINAPI InitThread(LPVOID lpParam) {
             << ", Presets=" << cfg.presetLevels.size();
     LogLine("INFO", summary.str());
 
-    // Step 2: Initialize MinHook, XInput hooks, and throttle state machine.
+    // Step 2: Initialize input API hooks and the throttle state machine.
     const bool inputReady = SmoothGas::InputHook::Initialize(
         [](const char* level, const std::string& message) {
             LogLine(level, message);

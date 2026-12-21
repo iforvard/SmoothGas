@@ -246,8 +246,8 @@ uint8_t GasLogicStateMachine::UpdateAt(
             outputGas_ = ClampGasByte(internalGas_);
             isCoasting_ = false;
         } else {
-            outputGas_ = 0;
             internalGas_ = std::max(internalGas_ - (cfg.coastFallSpeed * dt), 0.0f);
+            outputGas_ = ClampGasByte(internalGas_);
             isCoasting_ = (internalGas_ > 0.0f);
         }
     } else {
