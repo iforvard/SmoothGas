@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -56,6 +57,22 @@ constexpr ImVec4 kColorLock(0.220f, 0.545f, 0.992f, 1.0f);    // #388BFD
 constexpr ImVec4 kColorPreset(0.941f, 0.533f, 0.243f, 1.0f);  // #F0883E
 constexpr ImVec4 kColorDanger(0.812f, 0.133f, 0.180f, 1.0f);  // #CF222E
 constexpr ImVec4 kColorIdle(0.45f, 0.48f, 0.52f, 1.0f);
+
+constexpr float kGasOutputRange = 255.0f;
+constexpr float kAccelerationTimeMinSeconds = 0.3f;
+constexpr float kAccelerationTimeMaxSeconds = 5.0f;
+constexpr float kCoastReleaseTimeMinSeconds = 0.55f;
+constexpr float kCoastReleaseTimeMaxSeconds = 10.0f;
+constexpr float kLinearReleaseTimeMinSeconds = 0.15f;
+constexpr float kLinearReleaseTimeMaxSeconds = 2.5f;
+
+float TimeForFullScale(float unitsPerSecond) {
+    return kGasOutputRange / std::max(unitsPerSecond, 1.0f);
+}
+
+float SpeedForFullScale(float seconds) {
+    return kGasOutputRange / std::max(seconds, 0.01f);
+}
 
 std::mutex g_mutex;
 LogCallback g_logger;
@@ -296,10 +313,9 @@ void RenderTelemetryHeader() {
     std::snprintf(
         overlayBuf,
         sizeof(overlayBuf),
-        "%u / 255 (%.0f%%)  |  Internal: %.1f",
+        "%u / 255 (%.0f%%)",
         static_cast<unsigned>(tel.outputGas),
-        static_cast<double>(pct),
-        static_cast<double>(tel.internalGas)
+        static_cast<double>(pct)
     );
     ImGui::ProgressBar(static_cast<float>(tel.outputGas) / 255.0f, ImVec2(-120.0f, 0.0f), overlayBuf);
     ImGui::PopStyleColor();
@@ -567,9 +583,9 @@ void Render() {
             ImGui::Spacing();
             ImGui::TextUnformatted("Operation Mode");
             const char* modeItems[] = {
-                "[0] Coast & Catch-up",
-                "[1] Linear Smooth",
-                "[2] Bypass (Off)"
+                "Smooth throttle + gradual coast",
+                "Smooth throttle + gradual release",
+                "Direct throttle (no smoothing)"
             };
             int modeIdx = static_cast<int>(cfg.mode);
             if (ImGui::Combo("Mode##op_mode", &modeIdx, modeItems, IM_ARRAYSIZE(modeItems))) {
@@ -578,9 +594,8 @@ void Render() {
             }
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
-                    "Coast & Catch-up: ramps up while pressed and smoothly falls on release.\n"
-                    "Linear Smooth: ramps up and drops synchronously on release.\n"
-                    "Bypass: direct 1:1 raw trigger passthrough."
+                    "Both smooth modes apply the same acceleration. Choose how quickly throttle falls after you release.\n"
+                    "Direct throttle bypasses smoothing."
                 );
             }
 
@@ -637,17 +652,62 @@ void Render() {
 
             ImGui::Spacing();
             ImGui::Separator();
-            ImGui::TextUnformatted("Dynamics");
-            if (ImGui::SliderFloat("Ramp Up Speed", &cfg.rampUpSpeed, 50.0f, 1000.0f, "%.1f units/s")) {
+            ImGui::TextUnformatted("Throttle response");
+            float accelerationTime = std::clamp(
+                TimeForFullScale(cfg.rampUpSpeed),
+                kAccelerationTimeMinSeconds,
+                kAccelerationTimeMaxSeconds);
+            if (ImGui::SliderFloat(
+                    "Acceleration time (0-100%)",
+                    &accelerationTime,
+                    kAccelerationTimeMinSeconds,
+                    kAccelerationTimeMaxSeconds,
+                    "%.1f s")) {
+                cfg.rampUpSpeed = SpeedForFullScale(accelerationTime);
                 changed = true;
             }
-            if (ImGui::SliderFloat("Coast Fall Speed", &cfg.coastFallSpeed, 20.0f, 500.0f, "%.1f units/s")) {
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Time from 0% to full throttle while the gas button is held.");
+            }
+
+            const bool coastMode = cfg.mode == OperationMode::CoastAndCatchUp;
+            float releaseTime = TimeForFullScale(
+                coastMode ? cfg.coastFallSpeed : cfg.releaseDropSpeed);
+            const float minReleaseTime = coastMode
+                ? kCoastReleaseTimeMinSeconds : kLinearReleaseTimeMinSeconds;
+            const float maxReleaseTime = coastMode
+                ? kCoastReleaseTimeMaxSeconds : kLinearReleaseTimeMaxSeconds;
+            releaseTime = std::clamp(releaseTime, minReleaseTime, maxReleaseTime);
+            if (ImGui::SliderFloat(
+                    "Release time (100-0%)",
+                    &releaseTime,
+                    minReleaseTime,
+                    maxReleaseTime,
+                    "%.1f s")) {
+                const float releaseSpeed = SpeedForFullScale(releaseTime);
+                if (coastMode) {
+                    cfg.coastFallSpeed = releaseSpeed;
+                } else {
+                    cfg.releaseDropSpeed = releaseSpeed;
+                }
                 changed = true;
             }
-            if (ImGui::SliderFloat("Release Drop Speed", &cfg.releaseDropSpeed, 100.0f, 2000.0f, "%.1f units/s")) {
-                changed = true;
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(
+                    "How long throttle takes to fall from 100% to 0% after release in the selected mode.");
             }
-            if (ImGui::SliderInt("Max Gas", &cfg.maxGas, 1, 255)) {
+
+            int throttleLimitPercent = std::clamp(
+                static_cast<int>(std::lround(
+                    static_cast<float>(cfg.maxGas) * 100.0f / kGasOutputRange)),
+                1,
+                100);
+            if (ImGui::SliderInt("Throttle limit", &throttleLimitPercent, 1, 100, "%d%%")) {
+                cfg.maxGas = std::max(
+                    1,
+                    static_cast<int>(std::lround(
+                        static_cast<float>(throttleLimitPercent) *
+                        kGasOutputRange / 100.0f)));
                 changed = true;
             }
 

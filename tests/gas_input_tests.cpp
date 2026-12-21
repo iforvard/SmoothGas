@@ -79,6 +79,57 @@ void TestCoastReleaseAndRampSpeed() {
     (void)machine.UpdateAt(Frame(0), cfg, 0.05f, 1050);
     Require(machine.GetInternalGas() < before,
             "Coast internal register continues to decay while released");
+
+    ConfigData featherCfg = cfg;
+    featherCfg.doubleTapEnabled = false;
+    featherCfg.tripleTapEnabled = false;
+    GasLogicStateMachine featherMachine;
+    for (int i = 0; i < 10; ++i) {
+        output = featherMachine.UpdateAt(Frame(255), featherCfg, 0.05f, i * 50);
+    }
+    Require(output == 130, "feathering test reaches about 50% throttle");
+
+    for (int i = 0; i < 4; ++i) {
+        output = featherMachine.UpdateAt(Frame(0), featherCfg, 0.05f, 500 + i * 50);
+    }
+    Require(output == 108, "releasing briefly coasts smoothly to about 40%");
+
+    output = featherMachine.UpdateAt(Frame(255), featherCfg, 0.05f, 700);
+    output = featherMachine.UpdateAt(Frame(255), featherCfg, 0.05f, 750);
+    Require(output == 134 && featherMachine.GetCruiseState() == CruiseState::None,
+            "reapplying gas smoothly returns toward 50% without engaging cruise");
+}
+
+void TestRepeatedHeldKeyboardSamplesAdvanceSmoothly() {
+    using namespace SmoothGas;
+
+    ConfigData cfg{};
+    cfg.inputSource = InputSource::Hybrid;
+    cfg.mode = OperationMode::CoastAndCatchUp;
+    GasLogicStateMachine machine;
+    uint8_t previousOutput = 0;
+    uint8_t output = 0;
+
+    for (int frame = 1; frame <= 60; ++frame) {
+        output = machine.UpdateAt(
+            Frame(0, true),
+            cfg,
+            1.0f / 60.0f,
+            static_cast<int64_t>(frame) * 1000 / 60);
+        Require(output >= previousOutput,
+                "unchanged held-key samples produce a monotonic throttle ramp");
+        Require(machine.GetTelemetry().outputGas == output,
+                "UI telemetry stays equal to the latest throttle sent to the game");
+        previousOutput = output;
+    }
+
+    Require(output == 255,
+            "repeated held-key samples advance to full throttle without requiring other keys");
+
+    const uint8_t released = machine.UpdateAt(
+        Frame(0, false), cfg, 1.0f / 60.0f, 1017);
+    Require(released < output && released > 0,
+            "release produces a visible, nonzero decaying output");
 }
 
 void TestHybridKeyboardAndCruisePresetOutput() {
@@ -162,6 +213,7 @@ void TestGameInputTriggerConversionBounds() {
 int main() {
     TestRawGameInputToSmoothedState();
     TestCoastReleaseAndRampSpeed();
+    TestRepeatedHeldKeyboardSamplesAdvanceSmoothly();
     TestHybridKeyboardAndCruisePresetOutput();
     TestCruiseLocksThenPresetReplacesCurrentOutput();
     TestGameInputTriggerConversionBounds();

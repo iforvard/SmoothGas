@@ -9,6 +9,7 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
   - **Coast & Catch-up (Default)**: Smooth throttle ramp-up on press and a configurable smooth fall on release so re-engaging throttle resumes seamlessly.
   - **Linear Smooth**: Ramps up and drops down synchronously with throttle release.
   - **Bypass**: Direct 1:1 raw trigger passthrough.
+  - The trainer menu shows acceleration and release times in seconds instead of internal rate units; the release control applies to the selected smooth mode.
 - **Multi-Source Input Aggregation**:
   - Supports **Gamepad RT Only**, **Keyboard Only**, or **Hybrid (Both)**.
   - Configurable primary (`W`), optional secondary (`Up Arrow`), and brake/cancel (`S`) virtual keys via interactive Key-Pickers.
