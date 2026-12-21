@@ -175,27 +175,27 @@ void TestCruiseLocksThenPresetReplacesCurrentOutput() {
 
     GasLogicStateMachine machine;
     uint8_t output = 0;
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < 10; ++i) {
         output = machine.UpdateAt(Frame(255, true), cfg, 0.05f, i * 50);
     }
-    Require(output == 255, "manual output reaches a stable level before double-tap");
+    Require(output == 130, "manual output reaches about 50% before double-tap");
 
-    output = machine.UpdateAt(Frame(0, false), cfg, 0.05f, 1000);
-    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 1050);
-    output = machine.UpdateAt(Frame(0, false), cfg, 0.05f, 1100);
-    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 1150);
+    output = machine.UpdateAt(Frame(0, false), cfg, 0.05f, 500);
+    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 550);
+    output = machine.UpdateAt(Frame(0, false), cfg, 0.05f, 600);
+    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 650);
 
     Require(machine.GetCruiseState() == CruiseState::HoldLock,
             "double-tap engages hold lock");
-    Require(output == 249,
-            "double-tap locks the current throttle instead of a different preset level");
+    Require(output == 132,
+            "double-tap locks the current throttle near 50%");
 
-    (void)machine.UpdateAt(Frame(0, false), cfg, 0.05f, 1200);
-    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 1250);
+    (void)machine.UpdateAt(Frame(0, false), cfg, 0.05f, 700);
+    output = machine.UpdateAt(Frame(0, true), cfg, 0.05f, 750);
     Require(machine.GetCruiseState() == CruiseState::TriplePreset,
             "triple-tap replaces hold lock with a preset");
     Require(output == 64,
-            "triple-tap passes the selected preset instead of retaining the old held level");
+            "triple-tap changes an existing 50% lock to the selected 25% preset");
 }
 
 void TestGameInputTriggerConversionBounds() {

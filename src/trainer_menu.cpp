@@ -643,14 +643,6 @@ void Render() {
             );
 
             ImGui::Spacing();
-            if (ImGui::SliderInt("Trigger Threshold", &cfg.triggerThreshold, 0, 254)) {
-                changed = true;
-            }
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Deadzone cutoff for digital RT/LT triggers (0-254).");
-            }
-
-            ImGui::Spacing();
             ImGui::Separator();
             ImGui::TextUnformatted("Throttle response");
             float accelerationTime = std::clamp(
@@ -695,20 +687,6 @@ void Render() {
             if (ImGui::IsItemHovered()) {
                 ImGui::SetTooltip(
                     "How long throttle takes to fall from 100% to 0% after release in the selected mode.");
-            }
-
-            int throttleLimitPercent = std::clamp(
-                static_cast<int>(std::lround(
-                    static_cast<float>(cfg.maxGas) * 100.0f / kGasOutputRange)),
-                1,
-                100);
-            if (ImGui::SliderInt("Throttle limit", &throttleLimitPercent, 1, 100, "%d%%")) {
-                cfg.maxGas = std::max(
-                    1,
-                    static_cast<int>(std::lround(
-                        static_cast<float>(throttleLimitPercent) *
-                        kGasOutputRange / 100.0f)));
-                changed = true;
             }
 
             ImGui::EndTabItem();
@@ -905,6 +883,29 @@ void Render() {
         }
 
         ImGui::EndTabBar();
+    }
+
+    if (ImGui::CollapsingHeader("Advanced input/output limits")) {
+        if (ImGui::SliderInt("Controller trigger threshold", &cfg.triggerThreshold, 0, 254)) {
+            changed = true;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("Ignore controller trigger values below this point (0-254).");
+        }
+
+        int throttleLimitPercent = std::clamp(
+            static_cast<int>(std::lround(
+                static_cast<float>(cfg.maxGas) * 100.0f / kGasOutputRange)),
+            1,
+            100);
+        if (ImGui::SliderInt("Maximum throttle", &throttleLimitPercent, 1, 100, "%d%%")) {
+            cfg.maxGas = std::max(
+                1,
+                static_cast<int>(std::lround(
+                    static_cast<float>(throttleLimitPercent) *
+                    kGasOutputRange / 100.0f)));
+            changed = true;
+        }
     }
 
     if (changed) {
