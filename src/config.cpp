@@ -204,7 +204,7 @@ void PopulateIni(CSimpleIniA& ini, const ConfigData& cfg) {
                  "; 0 = Coast & Catch-up, 1 = Linear Smooth, 2 = Bypass", true);
     ini.SetValue(kSecGeneral, "InputSource", std::to_string(static_cast<int>(cfg.inputSource)).c_str(),
                  "; 0 = RT Trigger Only, 1 = Keyboard Only, 2 = Both", true);
-    ini.SetBoolValue(kSecGeneral, "InterceptControl", cfg.interceptControl, nullptr,
+    ini.SetBoolValue(kSecGeneral, "InterceptControl", cfg.interceptControl,
                  "; false = hidden mode: raw input passthrough (no control interception), HUD hidden. F8 still toggles the menu.", true);
     ini.SetValue(kSecGeneral, "GasKeyVirtualCode", FormatHexByte(cfg.gasKeyVirtualCode).c_str(),
                  "; Default 'W' (0x57). Supports custom keys bound in UI.", true);
