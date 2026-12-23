@@ -148,6 +148,12 @@ bool IsVirtualKeyDown(uint32_t vk) noexcept {
 }
 
 uint8_t ProcessGasInput(uint8_t rawRightTrigger, uint8_t rawLeftTrigger, const ConfigData& cfg) {
+    // Hidden mode: bound keys are never sampled and no cruise logic runs,
+    // so double/triple-tap gestures cannot engage. Raw trigger passes through.
+    if (!cfg.interceptControl) {
+        return rawRightTrigger;
+    }
+
     GasInputFrame frame{};
     frame.rawRightTrigger = rawRightTrigger;
     frame.rawLeftTrigger = rawLeftTrigger;

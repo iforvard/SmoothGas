@@ -334,6 +334,49 @@ void RenderTelemetryHeader() {
 }
 
 LRESULT CALLBACK DetourWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
+
+    // Hidden mode: the script must not touch anything except the menu toggle
+    // hotkey (F8). Skip the focus-loss cruise reset and kill-switch hotkey
+    // entirely; no other game input is intercepted.
+    if (!cfg.interceptControl) {
+        const bool isInitialKeyDown =
+            (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && ((lParam & (1LL << 30)) == 0);
+        if (isInitialKeyDown) {
+            const uint32_t vk = static_cast<uint32_t>(wParam) & 0xFFu;
+
+            // Menu open: isolate game input so the trainer UI stays usable.
+            if (g_menuOpen.load(std::memory_order_acquire)) {
+                if (ImGui::GetCurrentContext() != nullptr) {
+                    ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+                    ImGuiIO& io = ImGui::GetIO();
+                    io.MouseDrawCursor = true;
+                    io.WantCaptureMouse = true;
+                    io.WantCaptureKeyboard = true;
+                }
+                if (IsBlockedMouseMessage(msg) || IsBlockedKeyboardMessage(msg)) {
+                    return TRUE;
+                }
+            }
+
+            // Only the toggle hotkey is consumed; everything else is untouched.
+            if (vk == cfg.toggleMenuKey && cfg.toggleMenuKey != 0) {
+                SetMenuOpen(!g_menuOpen.load(std::memory_order_acquire));
+                return TRUE;
+            }
+        }
+
+        WNDPROC origHidden = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);
+            origHidden = g_origWndProc;
+        }
+        if (origHidden != nullptr) {
+            return CallWindowProcW(origHidden, hWnd, msg, wParam, lParam);
+        }
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
     // Window focus-loss failsafe: cancel cruise control and zero throttle immediately.
     if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE)) {
         g_activeKeyBind.store(static_cast<int>(KeyBindTarget::None), std::memory_order_release);
@@ -346,7 +389,6 @@ LRESULT CALLBACK DetourWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
 
     if (isInitialKeyDown) {
         const uint32_t vk = static_cast<uint32_t>(wParam) & 0xFFu;
-        const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
 
         // 1. Key-Picker capture mode takes priority while the menu is open.
         const auto bindTarget =
