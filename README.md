@@ -104,6 +104,33 @@ holding scrolls/adjusts continuously at a rate-limited interval).
 - **Key bindings**: activating a binding row starts Key-Picker capture ("Press any key…"); `Esc` cancels the capture.
 - **Font scale**: `[Menu] MenuFontScale` (default `1.4`) scales all menu fonts for TV readability; `NavInitialDelayMs` (default `350`) and `NavRepeatRateMs` (default `90`) tune hold-to-repeat timing.
 - The mouse still works everywhere (clicking rows, dragging sliders, dragging the HUD overlay); navigation is additive, not a replacement.
+- While the menu is open, all game input is isolated so navigation input never leaks into gameplay — see **Input Isolation While the Menu Is Open** below.
+
+## Input Isolation While the Menu Is Open
+
+While the trainer menu is open, the game sees neutral input and every input
+event is delivered to the trainer UI instead:
+
+- **Keyboard**: `WM_KEYDOWN` / `WM_SYSKEYDOWN` / `WM_CHAR` / `WM_UNICHAR`
+  messages are swallowed by the WndProc subclass, and `GetAsyncKeyState` /
+  `GetKeyState` / `GetRawInputData` are hooked (MinHook on `user32.dll`) to
+  report zeroed state to the game, so even polling-style key checks cannot
+  leak. Key-up messages still pass through so the game's internal key state
+  returns to neutral (a release without a press is inert).
+- **Gamepad**: `XInputGetState` / `XInputGetStateEx` and GameInput
+  `GetGamepadState` readings deliver zeroed buttons, triggers, and sticks
+  while the menu is open; throttle processing is skipped then.
+- **Mouse**: mouse move / click / wheel and `WM_INPUT` messages are blocked
+  while the menu is open (ImGui still receives them for menu interaction and
+  HUD overlay drag-and-drop).
+- **The menu stays fully operable**: the mod's own sampling reads the real,
+  unhooked state (`SmoothGas::InputHook::ReadRealGetAsyncKeyState`,
+  `ReadRealXInputGetState`) and trusted-scope guards protect the ImGui Win32
+  backend's key-state sampling, so isolation never blinds the menu itself.
+  The toggle key (`F8`) and the emergency disengage hotkey keep working while
+  the menu is open.
+- Closing the menu restores full game input immediately; `SmoothGas.log`
+  records one INFO line per menu session when each isolation layer engages.
 
 ## Repository Structure
 
@@ -122,7 +149,7 @@ SmoothGas/
     ├── dllmain.cpp           # Safe DllMain, worker thread, logging, lifecycle
     ├── config.{h,cpp}        # Thread-safe SimpleIni config manager
     ├── gas_logic.{h,cpp}     # Throttle state machine & tap gestures
-    ├── input_hook.{h,cpp}    # GameInput reading hooks with XInput fallback
+    ├── input_hook.{h,cpp}    # GameInput reading hooks with XInput fallback + menu input isolation
     ├── render_hook.{h,cpp}   # Fail-safe DX12 IDXGISwapChain hook & ImGui host
     ├── trainer_menu.{h,cpp}  # English ImGui trainer menu & WndProc isolation
     └── overlay_skins.{h,cpp} # 4 HUD indicator skins + drag-and-drop
