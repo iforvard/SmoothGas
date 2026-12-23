@@ -536,7 +536,7 @@ void HandleDragAndDrop(ImDrawList* draw, const OverlayBounds& bounds, bool menuO
 
 void Render() {
     const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
-    if (!cfg.showOverlay) {
+    if (!cfg.showOverlay || !cfg.interceptControl) {
         g_isDragging = false;
         g_dragMoved = false;
         return;

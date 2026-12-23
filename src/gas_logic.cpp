@@ -80,6 +80,15 @@ uint8_t GasLogicStateMachine::UpdateAt(
 ) {
     std::lock_guard<std::mutex> lock(stateMutex_);
 
+    // Hidden mode (InterceptControl disabled): the state machine stays fully
+    // inert. Tap gestures, cruise locks, and presets must never engage, and
+    // the raw trigger value passes through untouched.
+    if (!cfg.interceptControl) {
+        ResetInternalLocked();
+        PublishTelemetryLocked(false, false);
+        return input.rawRightTrigger;
+    }
+
     // Clamp delta_t to prevent erratic acceleration on frame spikes or pauses.
     const float dt = std::isfinite(dtSeconds)
         ? std::clamp(dtSeconds, 0.0f, kMaxDeltaTimeSeconds)

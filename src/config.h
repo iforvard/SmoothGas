@@ -43,6 +43,7 @@ struct ConfigData {
     // [General]
     OperationMode mode = OperationMode::CoastAndCatchUp;
     InputSource inputSource = InputSource::Hybrid;
+    bool interceptControl = true;                 // false = hidden mode: raw input passthrough, HUD hidden
     uint32_t gasKeyVirtualCode = 0x57;           // Default 'W'
     uint32_t secondaryGasKeyVirtualCode = 0x26;  // Default VK_UP (0 = disabled)
     uint32_t brakeKeyVirtualCode = 0x53;         // Default 'S'

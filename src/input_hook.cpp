@@ -89,6 +89,7 @@ std::atomic<bool> g_loggedXInputOutput{false};
 std::atomic<bool> g_loggedGameInputOutput{false};
 std::atomic<bool> g_loggedGameInputAttach{false};
 std::atomic<bool> g_loggedGameInputWarning{false};
+std::atomic<bool> g_loggedPassthrough{false};
 HANDLE g_gameInputWatchStopEvent = nullptr;
 HANDLE g_gameInputWatchThread = nullptr;
 HMODULE g_gameInputModuleAttempted = nullptr;
@@ -147,6 +148,12 @@ bool IsVirtualKeyDown(uint32_t vk) noexcept {
 }
 
 uint8_t ProcessGasInput(uint8_t rawRightTrigger, uint8_t rawLeftTrigger, const ConfigData& cfg) {
+    // Hidden mode: bound keys are never sampled and no cruise logic runs,
+    // so double/triple-tap gestures cannot engage. Raw trigger passes through.
+    if (!cfg.interceptControl) {
+        return rawRightTrigger;
+    }
+
     GasInputFrame frame{};
     frame.rawRightTrigger = rawRightTrigger;
     frame.rawLeftTrigger = rawLeftTrigger;
@@ -165,6 +172,16 @@ void ProcessXInputGamepad(DWORD dwUserIndex, XINPUT_GAMEPAD& gamepad) {
     }
 
     const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
+
+    // Hidden mode: intercept control is disabled, so raw trigger values pass
+    // through untouched and no throttle logic runs.
+    if (!cfg.interceptControl) {
+        if (!g_loggedPassthrough.exchange(true, std::memory_order_acq_rel)) {
+            LogMsg("INFO", "InterceptControl disabled; raw input passthrough active (script hidden).");
+        }
+        return;
+    }
+    g_loggedPassthrough.store(false, std::memory_order_release);
 
     // Follow active controller slot automatically if another slot reports trigger input.
     DWORD activeSlot = g_activeUserIndex.load(std::memory_order_acquire);
@@ -391,8 +408,16 @@ bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
             return result;
         }
 
+        const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
+        if (!cfg.interceptControl) {
+            if (!g_loggedPassthrough.exchange(true, std::memory_order_acq_rel)) {
+                LogMsg("INFO", "InterceptControl disabled; raw input passthrough active (script hidden).");
+            }
+            return result;
+        }
+        g_loggedPassthrough.store(false, std::memory_order_release);
+
         if (!g_skipFirstGameInputState.exchange(false, std::memory_order_acq_rel)) {
-            const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
             outputGas = ProcessGasInput(
                 GameInputTriggerToByte(state->rightTrigger),
                 GameInputTriggerToByte(state->leftTrigger),
