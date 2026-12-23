@@ -743,7 +743,10 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
   io.IniFilename = nullptr;
-  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+  // The trainer menu implements its own keyboard/gamepad navigation layer
+  // (arrow keys + XInput) with debounced hold-to-repeat; ImGui's built-in
+  // keyboard navigation is intentionally left off to avoid double handling.
+  io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
   ImGui::StyleColorsDark();
 
   if (!ImGui_ImplWin32_Init(desc.OutputWindow)) {

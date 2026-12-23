@@ -29,7 +29,10 @@ bool AttachWindow(HWND gameWindow);
 void Shutdown();
 
 // Renders the English-only Dear ImGui trainer menu when open.
-// Intended to be called once per frame between ImGui::NewFrame() and ImGui::Render().
+// Fully keyboard/gamepad-navigable (arrow keys / D-pad, Enter/A, Esc/B,
+// LB/RB for values) with a Main -> Edit screen state machine and a
+// description hint line. Intended to be called once per frame between
+// ImGui::NewFrame() and ImGui::Render().
 void Render();
 
 bool IsMenuOpen() noexcept;
