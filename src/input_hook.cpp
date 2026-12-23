@@ -339,6 +339,24 @@ uint8_t ProcessGasInput(uint8_t rawRightTrigger, uint8_t rawLeftTrigger, const C
 
 void ProcessXInputGamepad(DWORD dwUserIndex, XINPUT_GAMEPAD& gamepad) {
     std::lock_guard<std::mutex> backendLock(g_backendMutex);
+
+    // Menu open: neutralize the gamepad state delivered to the game (buttons,
+    // triggers, sticks) so menu gamepad navigation cannot leak into gameplay
+    // input. Throttle processing is skipped entirely while the menu is open.
+    if (g_menuOpen.load(std::memory_order_acquire)) {
+        gamepad.wButtons = 0;
+        gamepad.bLeftTrigger = 0;
+        gamepad.bRightTrigger = 0;
+        gamepad.sThumbLX = 0;
+        gamepad.sThumbLY = 0;
+        gamepad.sThumbRX = 0;
+        gamepad.sThumbRY = 0;
+        if (!g_loggedXInputIsolation.exchange(true, std::memory_order_acq_rel)) {
+            LogMsg("INFO", "Trainer menu open: XInput gamepad state neutralized for the game.");
+        }
+        return;
+    }
+
     if (g_gameInputActive.load(std::memory_order_acquire)) {
         return;
     }
@@ -570,6 +588,23 @@ bool STDMETHODCALLTYPE DetourGameInputGetGamepadState(
     const bool result = orig(self, state);
     t_inGameInputHook = false;
     if (!result || state == nullptr) {
+        return result;
+    }
+
+    // Menu open: neutralize the gamepad state delivered to the game (buttons,
+    // triggers, sticks) so menu gamepad navigation cannot leak into gameplay
+    // input; throttle processing is skipped while the menu is open.
+    if (g_menuOpen.load(std::memory_order_acquire)) {
+        state->buttons = 0;
+        state->leftTrigger = 0.0f;
+        state->rightTrigger = 0.0f;
+        state->leftThumbstickX = 0.0f;
+        state->leftThumbstickY = 0.0f;
+        state->rightThumbstickX = 0.0f;
+        state->rightThumbstickY = 0.0f;
+        if (!g_loggedGameInputIsolation.exchange(true, std::memory_order_acq_rel)) {
+            LogMsg("INFO", "Trainer menu open: GameInput gamepad state neutralized for the game.");
+        }
         return result;
     }
 
@@ -1069,6 +1104,40 @@ SHORT ReadRealGetAsyncKeyState(int vk) noexcept {
 
 SHORT ReadRealGetKeyState(int vk) noexcept {
     return RealGetKeyState(vk);
+}
+
+DWORD ReadRealXInputGetState(DWORD dwUserIndex, XINPUT_STATE* pState) noexcept {
+    // Prefer the original (unhooked) pointer saved by MH_CreateHook.
+    for (const HookSlot& slot : g_slots) {
+        if (slot.getStateHooked && slot.origGetState != nullptr) {
+            return slot.origGetState(dwUserIndex, pState);
+        }
+    }
+
+    // No XInput hook was installed: resolve the real export dynamically.
+    // Safe because XInput hooking happens once during Initialize(), before the
+    // menu can ever open.
+    static FnXInputGetState cached = nullptr;
+    if (cached == nullptr) {
+        for (const wchar_t* dllName : kXInputDllNames) {
+            HMODULE module = GetModuleHandleW(dllName);
+            if (module == nullptr) {
+                module = LoadLibraryW(dllName);
+            }
+            if (module == nullptr) {
+                continue;
+            }
+            const FARPROC fn = GetProcAddress(module, "XInputGetState");
+            if (fn != nullptr) {
+                cached = reinterpret_cast<FnXInputGetState>(fn);
+                break;
+            }
+        }
+    }
+    if (cached == nullptr) {
+        return ERROR_DEVICE_NOT_CONNECTED;
+    }
+    return cached(dwUserIndex, pState);
 }
 
 void BeginTrustedKeyState() noexcept {

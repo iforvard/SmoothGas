@@ -302,37 +302,6 @@ private:
     bool focused_;
 };
 
-// Resolves XInputGetState dynamically (same DLL priority order as InputHook)
-// so no static import or game offsets are introduced. Polling is only done
-// while the menu is open, and gas logic is inert then, so menu navigation
-// input can never leak into the game.
-using FnXInputGetStateNav = DWORD(WINAPI*)(DWORD dwUserIndex, XINPUT_STATE* pState);
-
-FnXInputGetStateNav ResolveXInputGetStateForNav() {
-    static FnXInputGetStateNav cached = nullptr;
-    if (cached != nullptr) {
-        return cached;
-    }
-    static const wchar_t* dllNames[3] = {
-        L"xinput1_4.dll", L"xinput1_3.dll", L"xinput9_1_0.dll"
-    };
-    for (const wchar_t* name : dllNames) {
-        HMODULE module = GetModuleHandleW(name);
-        if (module == nullptr) {
-            module = LoadLibraryW(name);
-        }
-        if (module == nullptr) {
-            continue;
-        }
-        const FARPROC fn = GetProcAddress(module, "XInputGetState");
-        if (fn != nullptr) {
-            cached = reinterpret_cast<FnXInputGetStateNav>(fn);
-            return cached;
-        }
-    }
-    return nullptr;
-}
-
 struct GamepadNavSnapshot {
     bool connected = false;
     WORD buttons = 0;
@@ -340,15 +309,15 @@ struct GamepadNavSnapshot {
     short stickY = 0;
 };
 
+// Polls the REAL (unhooked) XInput state via InputHook so gamepad isolation
+// while the menu is open never blinds the menu's own navigation. Polling is
+// only done while the menu is open, and gas logic is inert then, so menu
+// navigation input can never leak into the game.
 GamepadNavSnapshot PollGamepadForNav() {
     GamepadNavSnapshot snap{};
-    const FnXInputGetStateNav getState = ResolveXInputGetStateForNav();
-    if (getState == nullptr) {
-        return snap;
-    }
     for (DWORD slot = 0; slot < 4; ++slot) {
         XINPUT_STATE state{};
-        if (getState(slot, &state) != ERROR_SUCCESS) {
+        if (InputHook::ReadRealXInputGetState(slot, &state) != ERROR_SUCCESS) {
             continue;
         }
         snap.connected = true;

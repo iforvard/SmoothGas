@@ -51,6 +51,12 @@ void EmergencyReset() noexcept;
 SHORT ReadRealGetAsyncKeyState(int vk) noexcept;
 SHORT ReadRealGetKeyState(int vk) noexcept;
 
+// Reads the REAL (unhooked) XInputGetState for the mod's own gamepad sampling
+// (trainer menu navigation) so gamepad isolation never blinds the menu itself.
+// Uses the original function pointers saved by MH_CreateHook; falls back to
+// dynamic resolution when no XInput hook is installed.
+DWORD ReadRealXInputGetState(DWORD dwUserIndex, XINPUT_STATE* pState) noexcept;
+
 // Marks the calling thread as a trusted key-state consumer for the duration of
 // the scope, so the GetAsyncKeyState/GetKeyState isolation hooks deliver real
 // key state to internal ImGui sampling (e.g. ImGui_ImplWin32's IsVkDown
