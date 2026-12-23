@@ -82,9 +82,28 @@ Copy `build/Release/SmoothGas.asi` (and optionally `config/SmoothGas.ini`) into 
 | Primary Throttle | `W` (`0x57`) / Gamepad `RT` | Editable via Key-Picker |
 | Secondary Throttle | `Up Arrow` (`0x26`) | Optional (`0x00` disables) |
 | Brake / Cancel | `S` (`0x53`) / Gamepad `LT` | Always cancels active cruise and zeroes throttle |
-| Emergency Disengage | `Esc` (`0x1B`) | Kill-switch hotkey (`0x00` disables) |
+| Emergency Disengage | `Esc` (`0x1B`) | Kill-switch hotkey (`0x00` disables); while the menu is open, `Esc` navigates back instead |
 | Double-Tap Throttle | `<= 280 ms` | Engages `LOCK` (current throttle cruise) |
 | Triple-Tap Throttle | `+<= 220 ms` | Upgrades to `PRESET [N]` cruise levels |
+
+## Trainer Menu — Keyboard & Gamepad Navigation (TV / couch friendly)
+
+The trainer menu is fully operable without a mouse. Keyboard and gamepad share
+one navigation code path with debounced hold-to-repeat (one press = one action;
+holding scrolls/adjusts continuously at a rate-limited interval).
+
+| Action | Keyboard | Gamepad (XInput) |
+| :--- | :--- | :--- |
+| Move selection | `Up` / `Down` arrows | D-pad Up/Down or left stick Y |
+| Activate / open / toggle | `Enter` or `Space` | `A` button |
+| Adjust slider / cycle value | `Left` / `Right` arrows | D-pad Left/Right, left stick X, or `LB` / `RB` |
+| Back / close menu | `Esc` | `B` button |
+
+- **Main screen**: large list of top-level items on the **right** side of the screen; the focused item gets a brighter fill, thick border, and a taller row so it reads from across a room. A description hint line below the list explains the selected item.
+- **Edit screens**: selecting an item opens a bigger panel for that setting; `Esc` / `B` returns to the Main screen, `Esc` / `B` on the Main screen closes the menu.
+- **Key bindings**: activating a binding row starts Key-Picker capture ("Press any key…"); `Esc` cancels the capture.
+- **Font scale**: `[Menu] MenuFontScale` (default `1.4`) scales all menu fonts for TV readability; `NavInitialDelayMs` (default `350`) and `NavRepeatRateMs` (default `90`) tune hold-to-repeat timing.
+- The mouse still works everywhere (clicking rows, dragging sliders, dragging the HUD overlay); navigation is additive, not a replacement.
 
 ## Repository Structure
 
@@ -111,13 +130,14 @@ SmoothGas/
 
 ## Configuration
 
-All settings are stored in `SmoothGas.ini` next to `SmoothGas.asi` across five sections:
+All settings are stored in `SmoothGas.ini` next to `SmoothGas.asi` across six sections:
 
 - `[General]` — mode, input source, primary/secondary gas keys, brake key, trigger threshold
 - `[Speed]` — ramp up, coast fall, release drop speeds, max gas clamp
 - `[TapGestures]` — double/triple-tap toggles, time windows, debounce, preset levels, behavior
 - `[Overlay]` — visibility, skin (`0..3`), position `(X, Y)`, scale, alpha, units (`RAW` / `%`)
 - `[Hotkeys]` — menu toggle key (`F1`–`F12`), emergency disengage kill-switch key
+- `[Menu]` — `MenuFontScale` (menu font scale for TV readability), `NavInitialDelayMs` / `NavRepeatRateMs` (keyboard/gamepad hold-to-repeat timing)
 
 Changes made in the in-game trainer menu take effect immediately and can be saved via **Save Config (SmoothGas.ini)**. Dragging the HUD overlay while the menu is open automatically saves the updated position on release.
 
