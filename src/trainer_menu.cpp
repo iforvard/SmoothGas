@@ -197,11 +197,12 @@ bool IsBlockedMouseMessage(UINT msg) noexcept {
 }
 
 bool IsBlockedKeyboardMessage(UINT msg) noexcept {
+    // Key-down and character messages are blocked while the menu is open, but
+    // key-UP messages pass through so the game's internal key state returns to
+    // neutral (a release without a press is inert for the game).
     switch (msg) {
         case WM_KEYDOWN:
-        case WM_KEYUP:
         case WM_SYSKEYDOWN:
-        case WM_SYSKEYUP:
         case WM_CHAR:
         case WM_UNICHAR:
             return true;
@@ -360,20 +361,22 @@ GamepadNavSnapshot PollGamepadForNav() {
 }
 
 bool KeyboardNavHeld(NavAction action) {
+    // Sample via the REAL (unhooked) key state so the trainer-menu keyboard
+    // isolation never blinds the menu's own navigation.
     switch (action) {
         case NavAction::Up:
-            return (GetAsyncKeyState(VK_UP) & 0x8000) != 0;
+            return (InputHook::ReadRealGetAsyncKeyState(VK_UP) & 0x8000) != 0;
         case NavAction::Down:
-            return (GetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
+            return (InputHook::ReadRealGetAsyncKeyState(VK_DOWN) & 0x8000) != 0;
         case NavAction::Left:
-            return (GetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
+            return (InputHook::ReadRealGetAsyncKeyState(VK_LEFT) & 0x8000) != 0;
         case NavAction::Right:
-            return (GetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
+            return (InputHook::ReadRealGetAsyncKeyState(VK_RIGHT) & 0x8000) != 0;
         case NavAction::Activate:
-            return (GetAsyncKeyState(VK_RETURN) & 0x8000) != 0 ||
-                   (GetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
+            return (InputHook::ReadRealGetAsyncKeyState(VK_RETURN) & 0x8000) != 0 ||
+                   (InputHook::ReadRealGetAsyncKeyState(VK_SPACE) & 0x8000) != 0;
         case NavAction::Back:
-            return (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+            return (InputHook::ReadRealGetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
         default:
             return false;
     }
@@ -790,6 +793,10 @@ LRESULT CALLBACK DetourWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
         // just key-downs) so the trainer UI stays usable and re-enableable.
         if (g_menuOpen.load(std::memory_order_acquire)) {
             if (ImGui::GetCurrentContext() != nullptr) {
+                // ImGui's Win32 backend samples real key state for modifier
+                // workarounds; mark this thread trusted so keyboard isolation
+                // never blinds the menu's own input handling.
+                InputHook::TrustedKeyStateScope trustedKeyState;
                 ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
                 ImGuiIO& io = ImGui::GetIO();
                 io.MouseDrawCursor = true;
@@ -867,6 +874,10 @@ LRESULT CALLBACK DetourWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
     // Input isolation when the trainer menu is open.
     if (g_menuOpen.load(std::memory_order_acquire)) {
         if (ImGui::GetCurrentContext() != nullptr) {
+            // ImGui's Win32 backend samples real key state for modifier
+            // workarounds; mark this thread trusted so keyboard isolation
+            // never blinds the menu's own input handling.
+            InputHook::TrustedKeyStateScope trustedKeyState;
             ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
             ImGuiIO& io = ImGui::GetIO();
             io.MouseDrawCursor = true;

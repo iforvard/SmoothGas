@@ -42,6 +42,10 @@ using FnGameInputGetCurrentReading =
     HRESULT(STDMETHODCALLTYPE*)(void* self, uint32_t inputKind, void* device, void** reading);
 using FnGameInputGetGamepadState =
     bool(STDMETHODCALLTYPE*)(void* self, GameInputGamepadStateAbi* state);
+using FnGetAsyncKeyState = SHORT(WINAPI*)(int);
+using FnGetKeyState = SHORT(WINAPI*)(int);
+using FnGetRawInputData =
+    UINT(WINAPI*)(HRAWINPUT, UINT, LPVOID, UINT*, UINT);
 
 constexpr std::array<const wchar_t*, 3> kXInputDllNames = {
     L"xinput1_4.dll",
@@ -90,6 +94,11 @@ std::atomic<bool> g_loggedGameInputOutput{false};
 std::atomic<bool> g_loggedGameInputAttach{false};
 std::atomic<bool> g_loggedGameInputWarning{false};
 std::atomic<bool> g_loggedPassthrough{false};
+std::atomic<bool> g_loggedAsyncKeyIsolation{false};
+std::atomic<bool> g_loggedKeyStateIsolation{false};
+std::atomic<bool> g_loggedRawInputIsolation{false};
+std::atomic<bool> g_loggedXInputIsolation{false};
+std::atomic<bool> g_loggedGameInputIsolation{false};
 HANDLE g_gameInputWatchStopEvent = nullptr;
 HANDLE g_gameInputWatchThread = nullptr;
 HMODULE g_gameInputModuleAttempted = nullptr;
@@ -103,14 +112,27 @@ FnGameInputGetGamepadState g_origGameInputGetGamepadState = nullptr;
 bool g_gameInputCreateHooked = false;
 bool g_gameInputGetCurrentReadingHooked = false;
 bool g_gameInputGetGamepadStateHooked = false;
+FnGetAsyncKeyState g_origGetAsyncKeyState = nullptr;
+FnGetKeyState g_origGetKeyState = nullptr;
+FnGetRawInputData g_origGetRawInputData = nullptr;
+void* g_getAsyncKeyStateTarget = nullptr;
+void* g_getKeyStateTarget = nullptr;
+void* g_getRawInputDataTarget = nullptr;
+bool g_getAsyncKeyStateHooked = false;
+bool g_getKeyStateHooked = false;
+bool g_getRawInputDataHooked = false;
 LogCallback g_logger;
 GasLogicStateMachine g_stateMachine;
 
 thread_local bool t_inXInputHook = false;
 thread_local bool t_inGameInputHook = false;
+thread_local bool t_trustedKeyState = false;
 
 bool TryHookGameInputModule(HMODULE hMod);
 bool TryHookGameInputImport();
+bool InstallHookOnTarget(void* target, void* detour, void** original, const char* label);
+SHORT RealGetAsyncKeyState(int vk) noexcept;
+SHORT RealGetKeyState(int vk) noexcept;
 HRESULT WINAPI DetourGameInputCreate(void** gameInput);
 HRESULT STDMETHODCALLTYPE DetourGameInputGetCurrentReading(
     void* self,
@@ -140,11 +162,161 @@ void LogGameInputWarningOnce(const std::string& message) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Keyboard input isolation (user32)
+//
+// Blocking WndProc messages is not enough: the game can poll GetAsyncKeyState
+// / GetKeyState directly (user32), which bypasses the window procedure, and it
+// can drain raw input via GetRawInputData. These detours deliver neutral
+// (zeroed) key state to the game while the trainer menu is open, except on
+// threads marked as trusted key-state consumers (the mod's own ImGui sampling
+// via BeginTrustedKeyState/EndTrustedKeyState), so isolation never blinds the
+// menu itself.
+// ---------------------------------------------------------------------------
+
+SHORT WINAPI DetourGetAsyncKeyState(int vk) {
+    if (g_menuOpen.load(std::memory_order_acquire) && !t_trustedKeyState) {
+        if (!g_loggedAsyncKeyIsolation.exchange(true, std::memory_order_acq_rel)) {
+            LogMsg("INFO", "Trainer menu open: GetAsyncKeyState delivers neutral key state to the game.");
+        }
+        return 0;
+    }
+    if (g_getAsyncKeyStateHooked && g_origGetAsyncKeyState != nullptr) {
+        return g_origGetAsyncKeyState(vk);
+    }
+    return ::GetAsyncKeyState(vk);
+}
+
+SHORT WINAPI DetourGetKeyState(int vk) {
+    if (g_menuOpen.load(std::memory_order_acquire) && !t_trustedKeyState) {
+        if (!g_loggedKeyStateIsolation.exchange(true, std::memory_order_acq_rel)) {
+            LogMsg("INFO", "Trainer menu open: GetKeyState delivers neutral key state to the game.");
+        }
+        return 0;
+    }
+    if (g_getKeyStateHooked && g_origGetKeyState != nullptr) {
+        return g_origGetKeyState(vk);
+    }
+    return ::GetKeyState(vk);
+}
+
+UINT WINAPI DetourGetRawInputData(
+    HRAWINPUT hRawInput,
+    UINT uiCommand,
+    LPVOID pData,
+    UINT* pcbSize,
+    UINT cbSizeHeader
+) {
+    if (g_menuOpen.load(std::memory_order_acquire) && !t_trustedKeyState) {
+        if (!g_loggedRawInputIsolation.exchange(true, std::memory_order_acq_rel)) {
+            LogMsg("INFO", "Trainer menu open: GetRawInputData delivers no raw input data to the game.");
+        }
+        return 0;
+    }
+    if (g_getRawInputDataHooked && g_origGetRawInputData != nullptr) {
+        return g_origGetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+    }
+    return ::GetRawInputData(hRawInput, uiCommand, pData, pcbSize, cbSizeHeader);
+}
+
+void InstallUser32IsolationHooks() {
+    HMODULE user32 = GetModuleHandleW(L"user32.dll");
+    if (user32 == nullptr) {
+        user32 = LoadLibraryW(L"user32.dll");
+    }
+    if (user32 == nullptr) {
+        LogMsg("WARN", "user32.dll unavailable; keyboard input isolation inactive while menu is open.");
+        return;
+    }
+
+    struct User32KeyHook {
+        const char* procName;
+        void* detour;
+        void** original;
+        void** target;
+        bool* hooked;
+    };
+
+    const User32KeyHook hooks[] = {
+        {"GetAsyncKeyState",
+         reinterpret_cast<void*>(&DetourGetAsyncKeyState),
+         reinterpret_cast<void**>(&g_origGetAsyncKeyState),
+         &g_getAsyncKeyStateTarget,
+         &g_getAsyncKeyStateHooked},
+        {"GetKeyState",
+         reinterpret_cast<void*>(&DetourGetKeyState),
+         reinterpret_cast<void**>(&g_origGetKeyState),
+         &g_getKeyStateTarget,
+         &g_getKeyStateHooked},
+        {"GetRawInputData",
+         reinterpret_cast<void*>(&DetourGetRawInputData),
+         reinterpret_cast<void**>(&g_origGetRawInputData),
+         &g_getRawInputDataTarget,
+         &g_getRawInputDataHooked}
+    };
+
+    for (const User32KeyHook& hook : hooks) {
+        void* target = reinterpret_cast<void*>(GetProcAddress(user32, hook.procName));
+        if (target == nullptr) {
+            LogMsg("WARN", std::string("user32.dll::") + hook.procName +
+                               " not found; isolation for it is inactive.");
+            continue;
+        }
+        const std::string label = std::string("user32.dll::") + hook.procName;
+        if (InstallHookOnTarget(
+                target, hook.detour, hook.original, label.c_str())) {
+            *hook.target = target;
+            *hook.hooked = true;
+            LogMsg("INFO", "Hooked " + label + " for trainer-menu keyboard isolation.");
+        }
+    }
+}
+
+void RemoveUser32IsolationHooks() {
+    if (g_getAsyncKeyStateHooked && g_getAsyncKeyStateTarget != nullptr) {
+        MH_DisableHook(g_getAsyncKeyStateTarget);
+        MH_RemoveHook(g_getAsyncKeyStateTarget);
+    }
+    if (g_getKeyStateHooked && g_getKeyStateTarget != nullptr) {
+        MH_DisableHook(g_getKeyStateTarget);
+        MH_RemoveHook(g_getKeyStateTarget);
+    }
+    if (g_getRawInputDataHooked && g_getRawInputDataTarget != nullptr) {
+        MH_DisableHook(g_getRawInputDataTarget);
+        MH_RemoveHook(g_getRawInputDataTarget);
+    }
+    g_origGetAsyncKeyState = nullptr;
+    g_origGetKeyState = nullptr;
+    g_origGetRawInputData = nullptr;
+    g_getAsyncKeyStateTarget = nullptr;
+    g_getKeyStateTarget = nullptr;
+    g_getRawInputDataTarget = nullptr;
+    g_getAsyncKeyStateHooked = false;
+    g_getKeyStateHooked = false;
+    g_getRawInputDataHooked = false;
+}
+
+SHORT RealGetAsyncKeyState(int vk) noexcept {
+    if (g_getAsyncKeyStateHooked && g_origGetAsyncKeyState != nullptr) {
+        return g_origGetAsyncKeyState(vk);
+    }
+    return ::GetAsyncKeyState(vk);
+}
+
+SHORT RealGetKeyState(int vk) noexcept {
+    if (g_getKeyStateHooked && g_origGetKeyState != nullptr) {
+        return g_origGetKeyState(vk);
+    }
+    return ::GetKeyState(vk);
+}
+
 bool IsVirtualKeyDown(uint32_t vk) noexcept {
     if (vk == 0) {
         return false;
     }
-    return (GetAsyncKeyState(static_cast<int>(vk & 0xFFu)) & 0x8000) != 0;
+    // Sample via the REAL (unhooked) key state: the trainer-menu isolation
+    // hooks must never blind the mod's own bound-key / kill-switch checks.
+    return (RealGetAsyncKeyState(static_cast<int>(vk & 0xFFu)) & 0x8000) != 0;
 }
 
 uint8_t ProcessGasInput(uint8_t rawRightTrigger, uint8_t rawLeftTrigger, const ConfigData& cfg) {
@@ -751,6 +923,9 @@ bool Initialize(LogCallback logger) {
         }
     }
 
+    // Keyboard isolation for the trainer menu (user32 key-state polling).
+    InstallUser32IsolationHooks();
+
     bool gameInputCreateHooked =
         TryHookGameInputModule(GetModuleHandleW(L"gameinput.dll"));
     if (!gameInputCreateHooked) {
@@ -810,6 +985,8 @@ void Shutdown() {
     g_gameInputActive.store(false, std::memory_order_release);
     g_stateMachine.EmergencyReset();
 
+    RemoveUser32IsolationHooks();
+
     if (g_gameInputGetGamepadStateHooked && g_gameInputGetGamepadStateTarget != nullptr) {
         MH_DisableHook(g_gameInputGetGamepadStateTarget);
         MH_RemoveHook(g_gameInputGetGamepadStateTarget);
@@ -864,6 +1041,14 @@ GasLogicStateMachine& GetStateMachine() noexcept {
 
 void SetMenuOpen(bool open) noexcept {
     g_menuOpen.store(open, std::memory_order_release);
+    if (!open) {
+        // Re-arm the one-shot isolation log lines for the next menu session.
+        g_loggedAsyncKeyIsolation.store(false, std::memory_order_release);
+        g_loggedKeyStateIsolation.store(false, std::memory_order_release);
+        g_loggedRawInputIsolation.store(false, std::memory_order_release);
+        g_loggedXInputIsolation.store(false, std::memory_order_release);
+        g_loggedGameInputIsolation.store(false, std::memory_order_release);
+    }
 }
 
 bool IsMenuOpen() noexcept {
@@ -876,6 +1061,22 @@ void NotifyFocusLost() noexcept {
 
 void EmergencyReset() noexcept {
     g_stateMachine.EmergencyReset();
+}
+
+SHORT ReadRealGetAsyncKeyState(int vk) noexcept {
+    return RealGetAsyncKeyState(vk);
+}
+
+SHORT ReadRealGetKeyState(int vk) noexcept {
+    return RealGetKeyState(vk);
+}
+
+void BeginTrustedKeyState() noexcept {
+    t_trustedKeyState = true;
+}
+
+void EndTrustedKeyState() noexcept {
+    t_trustedKeyState = false;
 }
 
 }  // namespace SmoothGas::InputHook
