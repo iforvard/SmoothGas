@@ -603,6 +603,24 @@ void Render() {
             ImGui::Separator();
             ImGui::TextUnformatted("Input Binding");
 
+            if (ImGui::Checkbox("Intercept Control (hidden mode)", &cfg.interceptControl)) {
+                changed = true;
+                if (!cfg.interceptControl) {
+                    InputHook::EmergencyReset();
+                    SetStatusMessage("Hidden mode: raw input passthrough, HUD hidden. F8 still toggles this menu.");
+                    LogMsg("INFO", "InterceptControl disabled; script hidden, throttle reset to 0.");
+                } else {
+                    SetStatusMessage("Control interception re-enabled.");
+                    LogMsg("INFO", "InterceptControl re-enabled; throttle processing active.");
+                }
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip(
+                    "Off hides the script's presence: raw trigger passthrough (no control interception)\n"
+                    "and no HUD overlay. The trainer menu still opens/closes with the toggle hotkey (F8)."
+                );
+            }
+
             int inputSrc = static_cast<int>(cfg.inputSource);
             if (ImGui::RadioButton("Gamepad RT Only", &inputSrc, 0)) {
                 cfg.inputSource = InputSource::GamepadOnly;

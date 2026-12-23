@@ -23,6 +23,10 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
 - **Render Hook Fault Tolerance (DX12)**:
   - Hooks DirectX 12 `IDXGISwapChain` via the Dummy Device pattern with the official Dear ImGui DirectX 12 backend.
   - If DXGI hooking fails or encounters an incompatible SwapChain/overlay, the plugin logs `WARN: Render hook bypassed. Input processing active.` and continues throttle emulation uninterrupted.
+- **Hidden Mode (`InterceptControl` switch)**:
+  - Set `InterceptControl=false` in `SmoothGas.ini` (or uncheck **Intercept Control** in the trainer menu) to hide the script's presence: raw trigger/keyboard input passes through untouched (no control interception) and the HUD overlay is hidden.
+  - The trainer menu still opens/closes with the toggle hotkey (`F8`), so you can re-enable interception from the menu or re-edit `SmoothGas.ini`.
+  - Disabling the switch immediately resets throttle to `0` so a previously held cruise value is never resumed.
 - **4 Customizable HUD Overlay Skins**:
   - `Linear Bar` (rounded bar with white preset tick markers at 40% opacity)
   - `Dial Gauge` (270 deg sweep, `135°` to `405°`, trigonometric needle)

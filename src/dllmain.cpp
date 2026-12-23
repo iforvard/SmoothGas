@@ -132,6 +132,7 @@ DWORD WINAPI InitThread(LPVOID lpParam) {
     std::ostringstream summary;
     summary << "Active settings: "
             << "Mode=" << static_cast<int>(cfg.mode)
+            << ", InterceptControl=" << (cfg.interceptControl ? "true" : "false (hidden)")
             << ", InputSource=" << static_cast<int>(cfg.inputSource)
             << ", GasKey=" << FormatKeyHex(cfg.gasKeyVirtualCode)
             << ", SecondaryGasKey=" << FormatKeyHex(cfg.secondaryGasKeyVirtualCode)
