@@ -337,31 +337,35 @@ LRESULT CALLBACK DetourWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
     const ConfigData cfg = ConfigManager::Instance().GetSnapshot();
 
     // Hidden mode: the script must not touch anything except the menu toggle
-    // hotkey (F8). Skip the focus-loss cruise reset and kill-switch hotkey
-    // entirely; no other game input is intercepted.
+    // hotkey (F8) and the trainer-menu input isolation while the menu is open.
+    // Skip the focus-loss cruise reset and kill-switch hotkey entirely; no
+    // other game input is intercepted.
     if (!cfg.interceptControl) {
         const bool isInitialKeyDown =
             (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && ((lParam & (1LL << 30)) == 0);
+
+        // Toggle hotkey must work whether the menu is open or closed, so it is
+        // checked before the menu isolation below (otherwise an open menu would
+        // swallow F8 and the menu could never be closed).
         if (isInitialKeyDown) {
             const uint32_t vk = static_cast<uint32_t>(wParam) & 0xFFu;
-
-            // Menu open: isolate game input so the trainer UI stays usable.
-            if (g_menuOpen.load(std::memory_order_acquire)) {
-                if (ImGui::GetCurrentContext() != nullptr) {
-                    ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
-                    ImGuiIO& io = ImGui::GetIO();
-                    io.MouseDrawCursor = true;
-                    io.WantCaptureMouse = true;
-                    io.WantCaptureKeyboard = true;
-                }
-                if (IsBlockedMouseMessage(msg) || IsBlockedKeyboardMessage(msg)) {
-                    return TRUE;
-                }
-            }
-
-            // Only the toggle hotkey is consumed; everything else is untouched.
             if (vk == cfg.toggleMenuKey && cfg.toggleMenuKey != 0) {
                 SetMenuOpen(!g_menuOpen.load(std::memory_order_acquire));
+                return TRUE;
+            }
+        }
+
+        // Menu open: isolate ALL game input (mouse moves/clicks included, not
+        // just key-downs) so the trainer UI stays usable and re-enableable.
+        if (g_menuOpen.load(std::memory_order_acquire)) {
+            if (ImGui::GetCurrentContext() != nullptr) {
+                ImGui_ImplWin32_WndProcHandler(hWnd, msg, wParam, lParam);
+                ImGuiIO& io = ImGui::GetIO();
+                io.MouseDrawCursor = true;
+                io.WantCaptureMouse = true;
+                io.WantCaptureKeyboard = true;
+            }
+            if (IsBlockedMouseMessage(msg) || IsBlockedKeyboardMessage(msg)) {
                 return TRUE;
             }
         }
