@@ -20,6 +20,7 @@
 
 #include "config.h"
 #include "gas_logic.h"
+#include "i18n.h"
 #include "imgui.h"
 #include "input_hook.h"
 
@@ -234,7 +235,7 @@ void ApplyCapturedKey(KeyBindTarget target, uint32_t vk) {
 
     const std::string keyLabel = FormatVirtualKeyName(vk);
     LogMsg("INFO", "Updated key binding to " + keyLabel + ".");
-    SetStatusMessage("Key bound: " + keyLabel);
+    SetStatusMessage(std::string(I18n::T(I18n::TextId::StatusKeyBound)) + ": " + keyLabel);
 }
 
 // ---------------------------------------------------------------------------
@@ -447,34 +448,44 @@ enum class MainItem : int {
     Count = 11
 };
 
-constexpr const char* kMainItemLabels[static_cast<int>(MainItem::Count)] = {
-    "Operation Mode",
-    "Intercept Control (Hidden Mode)",
-    "Input Source",
-    "Key Bindings",
-    "Throttle Response",
-    "Tap Gestures",
-    "Cruise Presets",
-    "Overlay",
-    "Hotkeys",
-    "Advanced Limits",
-    "System Actions"
+// Localized label and description TextIds per main-screen item (order matches
+// the MainItem enum). Actual strings come from the I18n tables.
+constexpr I18n::TextId kMainItemTextIds[static_cast<int>(MainItem::Count)] = {
+    I18n::TextId::MainOperationMode,
+    I18n::TextId::MainInterceptControl,
+    I18n::TextId::MainInputSource,
+    I18n::TextId::MainKeyBindings,
+    I18n::TextId::MainThrottleResponse,
+    I18n::TextId::MainTapGestures,
+    I18n::TextId::MainCruisePresets,
+    I18n::TextId::MainOverlay,
+    I18n::TextId::MainHotkeys,
+    I18n::TextId::MainAdvancedLimits,
+    I18n::TextId::MainSystem
 };
 
 // Hint line shown for the selected main-screen item (description per selection).
-constexpr const char* kMainItemDescriptions[static_cast<int>(MainItem::Count)] = {
-    "How throttle ramps up while held and falls back after release.",
-    "Off hides the script: raw input passthrough, no HUD. The toggle key still opens this menu.",
-    "Choose which devices drive throttle: gamepad trigger, keyboard, or both.",
-    "Rebind accelerate / brake keys. Activate starts capture; Esc cancels it.",
-    "Set acceleration and release times in seconds (readable across a room).",
-    "Enable double/triple-tap cruise gestures and their timing windows.",
-    "Edit cruise preset throttle levels (1-255) used by triple-tap upgrades.",
-    "HUD overlay visibility, skin, position, scale, alpha, and units.",
-    "Menu toggle key (F1-F12) and the emergency disengage kill-switch key.",
-    "Controller trigger deadzone and the maximum throttle clamp.",
-    "Reset throttle, restore defaults, emergency disengage, save config."
+constexpr I18n::TextId kMainItemDescriptionIds[static_cast<int>(MainItem::Count)] = {
+    I18n::TextId::DescOperationMode,
+    I18n::TextId::DescInterceptControl,
+    I18n::TextId::DescInputSource,
+    I18n::TextId::DescKeyBindings,
+    I18n::TextId::DescThrottleResponse,
+    I18n::TextId::DescTapGestures,
+    I18n::TextId::DescCruisePresets,
+    I18n::TextId::DescOverlay,
+    I18n::TextId::DescHotkeys,
+    I18n::TextId::DescAdvancedLimits,
+    I18n::TextId::DescSystem
 };
+
+// Fills a const char* array with the localized strings for a list of TextIds
+// (used for cycle-row item lists).
+void BuildLocalizedItems(const I18n::TextId* ids, int count, const char** out) {
+    for (int i = 0; i < count; ++i) {
+        out[i] = I18n::T(ids[i]);
+    }
+}
 
 MenuScreen g_screen = MenuScreen::Main;
 int g_mainSelection = 0;
@@ -650,7 +661,7 @@ void RenderKeyPickerRow(
 
     std::string btnText;
     if (isWaiting) {
-        btnText = "Press any key... (ESC cancels)";
+        btnText = I18n::T(I18n::TextId::KeyPickerWaiting);
     } else {
         btnText = FormatVirtualKeyName(currentVk);
     }
@@ -675,12 +686,13 @@ void RenderKeyPickerRow(
     // Keyboard/gamepad activation shares the same capture code path as the click.
     if (focused && NavActivatePressed(frame) && !isWaiting) {
         g_activeKeyBind.store(static_cast<int>(target), std::memory_order_release);
-        SetStatusMessage("Press any key to bind (Esc cancels).");
+        SetStatusMessage(I18n::T(I18n::TextId::StatusPressKeyToBind));
     }
 
     if (allowClear) {
         ImGui::SameLine();
-        std::string clearId = "Clear##clr_" + std::to_string(static_cast<int>(target));
+        std::string clearId = std::string(I18n::T(I18n::TextId::ButtonClear)) +
+                              "##clr_" + std::to_string(static_cast<int>(target));
         if (ImGui::Button(clearId.c_str())) {
             g_activeKeyBind.store(static_cast<int>(KeyBindTarget::None), std::memory_order_release);
             ApplyCapturedKey(target, 0x00);
@@ -807,7 +819,7 @@ LRESULT CALLBACK DetourWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
         if (g_menuOpen.load(std::memory_order_acquire) && bindTarget != KeyBindTarget::None) {
             if (vk == VK_ESCAPE) {
                 g_activeKeyBind.store(static_cast<int>(KeyBindTarget::None), std::memory_order_release);
-                SetStatusMessage("Key binding cancelled.");
+                SetStatusMessage(I18n::T(I18n::TextId::StatusKeyBindingCancelled));
             } else {
                 g_activeKeyBind.store(static_cast<int>(KeyBindTarget::None), std::memory_order_release);
                 ApplyCapturedKey(bindTarget, vk);
@@ -831,7 +843,7 @@ LRESULT CALLBACK DetourWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
             if (!menuOpen || vk != VK_ESCAPE) {
                 InputHook::EmergencyReset();
                 LogMsg("INFO", "Emergency disengage triggered via hotkey.");
-                SetStatusMessage("Emergency disengage triggered.");
+                SetStatusMessage(I18n::T(I18n::TextId::StatusEmergencyHotkey));
                 if (menuOpen) {
                     return TRUE;
                 }
@@ -1038,7 +1050,7 @@ void RenderMainScreen(const NavFrame& frame) {
         const bool focused = (i == g_mainSelection);
         const NavRowHighlight highlight(focused);
         const float rowHeight = focused ? kRowHeightFocused : kRowHeightNormal;
-        if (ImGui::Button(kMainItemLabels[i], ImVec2(-1.0f, rowHeight))) {
+        if (ImGui::Button(I18n::T(kMainItemTextIds[i]), ImVec2(-1.0f, rowHeight))) {
             OpenEditScreen(i);
         }
     }
@@ -1050,11 +1062,12 @@ void RenderMainScreen(const NavFrame& frame) {
     ImGui::Spacing();
     ImGui::Separator();
     // Description hint for the currently selected item.
-    ImGui::TextWrapped("%s", kMainItemDescriptions[g_mainSelection]);
+    ImGui::TextWrapped("%s", I18n::T(kMainItemDescriptionIds[g_mainSelection]));
     ImGui::Spacing();
     ImGui::TextColored(
         kColorIdle,
-        "Arrows / D-pad: move  -  Enter or A: open  -  Esc or B: close menu"
+        "%s",
+        I18n::T(I18n::TextId::NavMainHint)
     );
 }
 
@@ -1069,57 +1082,62 @@ void RenderEditScreenHeader(const char* title) {
     ImGui::TextColored(kColorLock, "%s", title);
     ImGui::TextColored(
         kColorIdle,
-        "Up/Down: row  -  Left/Right: adjust  -  Enter/A: activate  -  Esc/B: back"
+        "%s",
+        I18n::T(I18n::TextId::NavEditHint)
     );
     ImGui::Separator();
     ImGui::Spacing();
 }
 
 void RenderOperationModeEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::OperationMode)]);
-    const char* modeItems[] = {
-        "Smooth throttle + gradual coast",
-        "Smooth throttle + gradual release",
-        "Direct throttle (no smoothing)"
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::OperationMode)]));
+    constexpr I18n::TextId kModeIds[3] = {
+        I18n::TextId::ModeSmoothCoast,
+        I18n::TextId::ModeSmoothRelease,
+        I18n::TextId::ModeDirect
     };
+    const char* modeItems[3] = {};
+    BuildLocalizedItems(kModeIds, IM_ARRAYSIZE(kModeIds), modeItems);
     int modeIdx = static_cast<int>(cfg.mode);
-    if (RenderCycleRow("Mode", &modeIdx, modeItems, IM_ARRAYSIZE(modeItems), true, frame)) {
+    if (RenderCycleRow(I18n::T(I18n::TextId::RowMode), &modeIdx, modeItems, IM_ARRAYSIZE(modeItems), true, frame)) {
         cfg.mode = static_cast<OperationMode>(modeIdx);
         changed = true;
     }
 }
 
 void RenderInterceptControlEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::InterceptControl)]);
-    if (RenderToggleRow("Intercept Control (hidden mode)", &cfg.interceptControl, true, frame)) {
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::InterceptControl)]));
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowInterceptControl), &cfg.interceptControl, true, frame)) {
         changed = true;
         if (!cfg.interceptControl) {
             InputHook::EmergencyReset();
-            SetStatusMessage("Hidden mode: raw input passthrough, HUD hidden. F8 still toggles this menu.");
+            SetStatusMessage(I18n::T(I18n::TextId::StatusHiddenMode));
             LogMsg("INFO", "InterceptControl disabled; script hidden, throttle reset to 0.");
         } else {
-            SetStatusMessage("Control interception re-enabled.");
+            SetStatusMessage(I18n::T(I18n::TextId::StatusInterceptEnabled));
             LogMsg("INFO", "InterceptControl re-enabled; throttle processing active.");
         }
     }
 }
 
 void RenderInputSourceEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::InputSource)]);
-    const char* sourceItems[] = {
-        "Gamepad RT Only",
-        "Keyboard Only",
-        "Hybrid (Both)"
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::InputSource)]));
+    constexpr I18n::TextId kSourceIds[3] = {
+        I18n::TextId::SourceGamepadOnly,
+        I18n::TextId::SourceKeyboardOnly,
+        I18n::TextId::SourceHybrid
     };
+    const char* sourceItems[3] = {};
+    BuildLocalizedItems(kSourceIds, IM_ARRAYSIZE(kSourceIds), sourceItems);
     int sourceIdx = static_cast<int>(cfg.inputSource);
-    if (RenderCycleRow("Input Source", &sourceIdx, sourceItems, IM_ARRAYSIZE(sourceItems), true, frame)) {
+    if (RenderCycleRow(I18n::T(I18n::TextId::MainInputSource), &sourceIdx, sourceItems, IM_ARRAYSIZE(sourceItems), true, frame)) {
         cfg.inputSource = static_cast<InputSource>(sourceIdx);
         changed = true;
     }
 }
 
 void RenderKeyBindingsEdit(const ConfigData& cfg, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::KeyBindings)]);
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::KeyBindings)]));
 
     constexpr int rowCount = 3;
     if (NavVerticalMoved(frame)) {
@@ -1128,36 +1146,36 @@ void RenderKeyBindingsEdit(const ConfigData& cfg, const NavFrame& frame) {
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
     RenderKeyPickerRow(
-        "Primary Throttle Key",
+        I18n::T(I18n::TextId::RowPrimaryThrottleKey),
         KeyBindTarget::PrimaryGas,
         cfg.gasKeyVirtualCode,
         false,
-        "Primary keyboard accelerate key (default: W).",
+        I18n::T(I18n::TextId::TipPrimaryThrottleKey),
         g_editSelection == 0,
         frame
     );
     RenderKeyPickerRow(
-        "Secondary Throttle Key",
+        I18n::T(I18n::TextId::RowSecondaryThrottleKey),
         KeyBindTarget::SecondaryGas,
         cfg.secondaryGasKeyVirtualCode,
         true,
-        "Optional secondary keyboard accelerate key (default: Up Arrow).",
+        I18n::T(I18n::TextId::TipSecondaryThrottleKey),
         g_editSelection == 1,
         frame
     );
     RenderKeyPickerRow(
-        "Brake / Cancel Key",
+        I18n::T(I18n::TextId::RowBrakeKey),
         KeyBindTarget::Brake,
         cfg.brakeKeyVirtualCode,
         false,
-        "Cancels active cruise control and zeroes throttle unconditionally (default: S).",
+        I18n::T(I18n::TextId::TipBrakeKey),
         g_editSelection == 2,
         frame
     );
 }
 
 void RenderThrottleResponseEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::ThrottleResponse)]);
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::ThrottleResponse)]));
 
     constexpr int rowCount = 2;
     if (NavVerticalMoved(frame)) {
@@ -1170,7 +1188,7 @@ void RenderThrottleResponseEdit(ConfigData& cfg, bool& changed, const NavFrame& 
         kAccelerationTimeMinSeconds,
         kAccelerationTimeMaxSeconds);
     if (RenderSliderRow(
-            "Acceleration time (0-100%)",
+            I18n::T(I18n::TextId::RowAccelerationTime),
             &accelerationTime,
             kAccelerationTimeMinSeconds,
             kAccelerationTimeMaxSeconds,
@@ -1192,7 +1210,7 @@ void RenderThrottleResponseEdit(ConfigData& cfg, bool& changed, const NavFrame& 
         minReleaseTime,
         maxReleaseTime);
     if (RenderSliderRow(
-            "Release time (100-0%)",
+            I18n::T(I18n::TextId::RowReleaseTime),
             &releaseTime,
             minReleaseTime,
             maxReleaseTime,
@@ -1211,7 +1229,7 @@ void RenderThrottleResponseEdit(ConfigData& cfg, bool& changed, const NavFrame& 
 }
 
 void RenderTapGesturesEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::TapGestures)]);
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::TapGestures)]));
 
     constexpr int rowCount = 7;
     if (NavVerticalMoved(frame)) {
@@ -1219,34 +1237,36 @@ void RenderTapGesturesEdit(ConfigData& cfg, bool& changed, const NavFrame& frame
     }
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
-    if (RenderToggleRow("Enable Double-Tap", &cfg.doubleTapEnabled, g_editSelection == 0, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowEnableDoubleTap), &cfg.doubleTapEnabled, g_editSelection == 0, frame)) {
         changed = true;
     }
-    if (RenderToggleRow("Enable Triple-Tap", &cfg.tripleTapEnabled, g_editSelection == 1, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowEnableTripleTap), &cfg.tripleTapEnabled, g_editSelection == 1, frame)) {
         changed = true;
     }
-    if (RenderIntSliderRow("Double-Tap Window (ms)", &cfg.doubleTapWindowMs,
+    if (RenderIntSliderRow(I18n::T(I18n::TextId::RowDoubleTapWindow), &cfg.doubleTapWindowMs,
                            100, 600, "%d ms", 5, g_editSelection == 2, frame)) {
         changed = true;
     }
-    if (RenderIntSliderRow("Triple-Tap Window (ms)", &cfg.tripleTapWindowMs,
+    if (RenderIntSliderRow(I18n::T(I18n::TextId::RowTripleTapWindow), &cfg.tripleTapWindowMs,
                            100, 600, "%d ms", 5, g_editSelection == 3, frame)) {
         changed = true;
     }
-    if (RenderIntSliderRow("Debounce Confirmation (ms)", &cfg.debounceConfirmationMs,
+    if (RenderIntSliderRow(I18n::T(I18n::TextId::RowDebounceConfirmation), &cfg.debounceConfirmationMs,
                            50, 600, "%d ms", 5, g_editSelection == 4, frame)) {
         changed = true;
     }
-    if (RenderToggleRow("Cancel on Brake", &cfg.cancelOnBrake, g_editSelection == 5, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowCancelOnBrake), &cfg.cancelOnBrake, g_editSelection == 5, frame)) {
         changed = true;
     }
 
-    const char* behaviorItems[] = {
-        "Cycle Through List",
-        "Fixed Slot (Preset 1)"
+    constexpr I18n::TextId kBehaviorIds[2] = {
+        I18n::TextId::BehaviorCycleList,
+        I18n::TextId::BehaviorFixedSlot
     };
+    const char* behaviorItems[2] = {};
+    BuildLocalizedItems(kBehaviorIds, IM_ARRAYSIZE(kBehaviorIds), behaviorItems);
     int behaviorIdx = static_cast<int>(cfg.tripleTapBehavior);
-    if (RenderCycleRow("Triple-Tap Behavior", &behaviorIdx, behaviorItems,
+    if (RenderCycleRow(I18n::T(I18n::TextId::RowTripleTapBehavior), &behaviorIdx, behaviorItems,
                        IM_ARRAYSIZE(behaviorItems), g_editSelection == 6, frame)) {
         cfg.tripleTapBehavior = static_cast<TripleTapBehavior>(behaviorIdx);
         changed = true;
@@ -1254,7 +1274,7 @@ void RenderTapGesturesEdit(ConfigData& cfg, bool& changed, const NavFrame& frame
 }
 
 void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::CruisePresets)]);
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::CruisePresets)]));
 
     const std::size_t presetCount = cfg.presetLevels.size();
     int actionRowCount = 1;  // Reset Presets is always present.
@@ -1279,7 +1299,8 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
         std::snprintf(
             sliderLabel,
             sizeof(sliderLabel),
-            "Preset %zu (%.0f%%)##preset_%zu",
+            "%s %zu (%.0f%%)##preset_%zu",
+            I18n::T(I18n::TextId::PresetWord),
             i + 1,
             static_cast<double>(pct),
             i
@@ -1295,7 +1316,8 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
 
         if (presetCount > 1) {
             ImGui::SameLine();
-            std::string rmId = "Remove##rm_preset_" + std::to_string(i);
+            std::string rmId = std::string(I18n::T(I18n::TextId::ButtonRemove)) +
+                               "##rm_preset_" + std::to_string(i);
             if (ImGui::Button(rmId.c_str())) {
                 cfg.presetLevels.erase(cfg.presetLevels.begin() + i);
                 changed = true;
@@ -1306,7 +1328,7 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
 
     int nextRow = static_cast<int>(presetCount);
     if (presetCount < 8) {
-        if (RenderActionRow("Add Preset", g_editSelection == nextRow, frame)) {
+        if (RenderActionRow(I18n::T(I18n::TextId::ActionAddPreset), g_editSelection == nextRow, frame)) {
             cfg.presetLevels.push_back(128);
             changed = true;
             g_presetCsvDirty = true;
@@ -1314,41 +1336,41 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
         ++nextRow;
     }
     if (presetCount > 1) {
-        if (RenderActionRow("Remove Last Preset", g_editSelection == nextRow, frame)) {
+        if (RenderActionRow(I18n::T(I18n::TextId::ActionRemoveLastPreset), g_editSelection == nextRow, frame)) {
             cfg.presetLevels.pop_back();
             changed = true;
             g_presetCsvDirty = true;
         }
         ++nextRow;
     }
-    if (RenderActionRow("Reset Presets (25/50/75/100%)", g_editSelection == nextRow, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionResetPresets), g_editSelection == nextRow, frame)) {
         cfg.presetLevels = {64, 128, 192, 255};
         changed = true;
         g_presetCsvDirty = true;
-        SetStatusMessage("Presets reset to 64, 128, 192, 255.");
+        SetStatusMessage(I18n::T(I18n::TextId::StatusPresetsReset));
     }
 
     // Quick CSV editing stays mouse-only (keyboard typing is not part of nav).
     ImGui::Spacing();
     ImGui::Separator();
-    ImGui::TextUnformatted("Raw CSV (mouse)");
-    ImGui::InputText("Raw CSV", g_presetCsvBuffer, sizeof(g_presetCsvBuffer));
+    ImGui::TextUnformatted(I18n::T(I18n::TextId::LabelRawCsv));
+    ImGui::InputText(I18n::T(I18n::TextId::InputRawCsv), g_presetCsvBuffer, sizeof(g_presetCsvBuffer));
     ImGui::SameLine();
-    if (ImGui::Button("Apply CSV")) {
+    if (ImGui::Button(I18n::T(I18n::TextId::ButtonApplyCsv))) {
         std::vector<uint8_t> parsed = ParseCsvLevels(g_presetCsvBuffer);
         if (!parsed.empty()) {
             cfg.presetLevels = std::move(parsed);
             changed = true;
             g_presetCsvDirty = true;
-            SetStatusMessage("Updated preset levels from CSV.");
+            SetStatusMessage(I18n::T(I18n::TextId::StatusCsvApplied));
         } else {
-            SetStatusMessage("Invalid CSV preset list.");
+            SetStatusMessage(I18n::T(I18n::TextId::StatusCsvInvalid));
         }
     }
 }
 
 void RenderOverlayEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::Overlay)]);
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::Overlay)]));
 
     constexpr int rowCount = 7;
     if (NavVerticalMoved(frame)) {
@@ -1356,51 +1378,54 @@ void RenderOverlayEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     }
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
-    if (RenderToggleRow("Show Overlay", &cfg.showOverlay, g_editSelection == 0, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowShowOverlay), &cfg.showOverlay, g_editSelection == 0, frame)) {
         changed = true;
     }
 
-    const char* skinItems[] = {
-        "Linear Bar",
-        "Dial Gauge",
-        "Rally Arc",
-        "Minimal Badge"
+    constexpr I18n::TextId kSkinIds[4] = {
+        I18n::TextId::SkinLinearBar,
+        I18n::TextId::SkinDialGauge,
+        I18n::TextId::SkinRallyArc,
+        I18n::TextId::SkinMinimalBadge
     };
+    const char* skinItems[4] = {};
+    BuildLocalizedItems(kSkinIds, IM_ARRAYSIZE(kSkinIds), skinItems);
     int skinIdx = static_cast<int>(cfg.skin);
-    if (RenderCycleRow("Skin", &skinIdx, skinItems, IM_ARRAYSIZE(skinItems),
+    if (RenderCycleRow(I18n::T(I18n::TextId::RowSkin), &skinIdx, skinItems, IM_ARRAYSIZE(skinItems),
                        g_editSelection == 1, frame)) {
         cfg.skin = static_cast<OverlaySkin>(skinIdx);
         changed = true;
     }
 
     float positionX = cfg.positionX;
-    if (RenderSliderRow("Position X", &positionX, 0.0f, 7680.0f, "%.1f", 10.0f,
+    if (RenderSliderRow(I18n::T(I18n::TextId::RowPositionX), &positionX, 0.0f, 7680.0f, "%.1f", 10.0f,
                         g_editSelection == 2, frame)) {
         cfg.positionX = positionX;
         changed = true;
     }
     float positionY = cfg.positionY;
-    if (RenderSliderRow("Position Y", &positionY, 0.0f, 7680.0f, "%.1f", 10.0f,
+    if (RenderSliderRow(I18n::T(I18n::TextId::RowPositionY), &positionY, 0.0f, 7680.0f, "%.1f", 10.0f,
                         g_editSelection == 3, frame)) {
         cfg.positionY = positionY;
         changed = true;
     }
 
-    if (RenderSliderRow("Scale", &cfg.scale, 0.5f, 2.0f, "%.2fx", 0.05f,
+    if (RenderSliderRow(I18n::T(I18n::TextId::RowScale), &cfg.scale, 0.5f, 2.0f, "%.2fx", 0.05f,
                         g_editSelection == 4, frame)) {
         changed = true;
     }
-    if (RenderSliderRow("Alpha", &cfg.alpha, 0.1f, 1.0f, "%.2f", 0.05f,
+    if (RenderSliderRow(I18n::T(I18n::TextId::RowAlpha), &cfg.alpha, 0.1f, 1.0f, "%.2f", 0.05f,
                         g_editSelection == 5, frame)) {
         changed = true;
     }
 
+    // Unit items are numeric/format tokens and stay language-neutral.
     const char* unitItems[] = {
         "0-255 (RAW)",
         "0-100%"
     };
     int unitsIdx = static_cast<int>(cfg.units);
-    if (RenderCycleRow("Units", &unitsIdx, unitItems, IM_ARRAYSIZE(unitItems),
+    if (RenderCycleRow(I18n::T(I18n::TextId::RowUnits), &unitsIdx, unitItems, IM_ARRAYSIZE(unitItems),
                        g_editSelection == 6, frame)) {
         cfg.units = static_cast<OverlayUnits>(unitsIdx);
         changed = true;
@@ -1408,7 +1433,7 @@ void RenderOverlayEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
 }
 
 void RenderHotkeysEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::Hotkeys)]);
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::Hotkeys)]));
 
     constexpr int rowCount = 2;
     if (NavVerticalMoved(frame)) {
@@ -1423,26 +1448,27 @@ void RenderHotkeysEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
             break;
         }
     }
-    if (RenderCycleRow("Toggle Menu Key", &toggleIdx, kFunctionKeyLabels, 12,
+    if (RenderCycleRow(I18n::T(I18n::TextId::RowToggleMenuKey), &toggleIdx, kFunctionKeyLabels, 12,
                        g_editSelection == 0, frame)) {
         cfg.toggleMenuKey = kFunctionKeyCodes[toggleIdx];
         changed = true;
-        SetStatusMessage("Menu toggle key set to " + FormatVirtualKeyName(cfg.toggleMenuKey));
+        SetStatusMessage(std::string(I18n::T(I18n::TextId::StatusMenuToggleKeySet)) + " " +
+                         FormatVirtualKeyName(cfg.toggleMenuKey));
     }
 
     RenderKeyPickerRow(
-        "Kill-Switch Hotkey",
+        I18n::T(I18n::TextId::RowKillSwitch),
         KeyBindTarget::EmergencyDisengage,
         cfg.emergencyDisengageKey,
         true,
-        "Emergency disengage hotkey to immediately cancel cruise and zero throttle.",
+        I18n::T(I18n::TextId::TipKillSwitch),
         g_editSelection == 1,
         frame
     );
 }
 
 void RenderAdvancedLimitsEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::AdvancedLimits)]);
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::AdvancedLimits)]));
 
     constexpr int rowCount = 2;
     if (NavVerticalMoved(frame)) {
@@ -1450,7 +1476,7 @@ void RenderAdvancedLimitsEdit(ConfigData& cfg, bool& changed, const NavFrame& fr
     }
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
-    if (RenderIntSliderRow("Controller trigger threshold", &cfg.triggerThreshold,
+    if (RenderIntSliderRow(I18n::T(I18n::TextId::RowTriggerThreshold), &cfg.triggerThreshold,
                            0, 254, "%d", 5, g_editSelection == 0, frame)) {
         changed = true;
     }
@@ -1460,7 +1486,7 @@ void RenderAdvancedLimitsEdit(ConfigData& cfg, bool& changed, const NavFrame& fr
             static_cast<float>(cfg.maxGas) * 100.0f / kGasOutputRange)),
         1,
         100);
-    if (RenderIntSliderRow("Maximum throttle", &throttleLimitPercent, 1, 100, "%d%%", 1,
+    if (RenderIntSliderRow(I18n::T(I18n::TextId::RowMaxThrottle), &throttleLimitPercent, 1, 100, "%d%%", 1,
                            g_editSelection == 1, frame)) {
         cfg.maxGas = std::max(
             1,
@@ -1474,7 +1500,7 @@ void RenderAdvancedLimitsEdit(ConfigData& cfg, bool& changed, const NavFrame& fr
 void RenderSystemEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     (void)cfg;
     (void)changed;
-    RenderEditScreenHeader(kMainItemLabels[static_cast<int>(MainItem::System)]);
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::System)]));
 
     constexpr int rowCount = 4;
     if (NavVerticalMoved(frame)) {
@@ -1482,33 +1508,33 @@ void RenderSystemEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     }
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
-    if (RenderActionRow("Reset Throttle to 0", g_editSelection == 0, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionResetThrottle), g_editSelection == 0, frame)) {
         InputHook::EmergencyReset();
-        SetStatusMessage("Throttle register reset to 0.");
+        SetStatusMessage(I18n::T(I18n::TextId::StatusThrottleReset));
         LogMsg("INFO", "Throttle register manually reset to 0.");
     }
-    if (RenderActionRow("Restore Defaults", g_editSelection == 1, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionRestoreDefaults), g_editSelection == 1, frame)) {
         ConfigManager::Instance().RestoreDefaults();
         g_presetCsvDirty = true;
-        SetStatusMessage("Defaults restored (not yet saved to disk).");
+        SetStatusMessage(I18n::T(I18n::TextId::StatusDefaultsRestored));
         LogMsg("INFO", "Configuration restored to default values.");
     }
 
     ImGui::PushStyleColor(ImGuiCol_Button, kColorDanger);
-    if (RenderActionRow("Emergency Disengage", g_editSelection == 2, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionEmergencyDisengage), g_editSelection == 2, frame)) {
         InputHook::EmergencyReset();
-        SetStatusMessage("Emergency disengage executed.");
+        SetStatusMessage(I18n::T(I18n::TextId::StatusEmergencyDisengage));
         LogMsg("INFO", "Emergency disengage button pressed.");
     }
     ImGui::PopStyleColor();
 
-    if (RenderActionRow("Save Config (SmoothGas.ini)", g_editSelection == 3, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionSaveConfig), g_editSelection == 3, frame)) {
         if (ConfigManager::Instance().SaveConfig()) {
-            SetStatusMessage("Saved configuration to SmoothGas.ini.");
+            SetStatusMessage(I18n::T(I18n::TextId::StatusConfigSaved));
             LogMsg("INFO", "Configuration saved to SmoothGas.ini.");
         } else {
             const std::string err = ConfigManager::Instance().GetLastError();
-            SetStatusMessage("Save failed: " + err);
+            SetStatusMessage(std::string(I18n::T(I18n::TextId::StatusSaveFailed)) + " " + err);
             LogMsg("ERROR", "Failed to save SmoothGas.ini: " + err);
         }
     }
@@ -1607,7 +1633,7 @@ void Render() {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 10.0f));
 
     bool windowOpen = open;
-    if (!ImGui::Begin("SmoothGas - Throttle Controller", &windowOpen, ImGuiWindowFlags_NoCollapse)) {
+    if (!ImGui::Begin(I18n::T(I18n::TextId::WindowTitle), &windowOpen, ImGuiWindowFlags_NoCollapse)) {
         ImGui::End();
         ImGui::PopStyleVar(2);
         if (!windowOpen) {
