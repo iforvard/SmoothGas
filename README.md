@@ -30,7 +30,7 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
   - Disabling the switch immediately resets throttle to `0` so a previously held cruise value is never resumed.
 - **Localized Trainer Menu (English / Русский)**:
   - The whole trainer menu UI is localized through an internal translation layer. Switch the language with the **Language** main-screen item (`English` / `Русский`); the choice applies immediately and persists in `SmoothGas.ini` (`[Menu] Language=en|ru`, default `en`).
-  - Russian text needs a Cyrillic-capable font: SmoothGas loads `SmoothGasFont.ttf` from next to `SmoothGas.asi` if present, otherwise falls back to the Windows system Arial. The embedded default font (ProggyClean) is Latin-only, so without a Cyrillic font Russian text may show missing glyphs; English is unaffected.
+  - Russian text needs a Cyrillic-capable font: SmoothGas loads `SmoothGasFont.ttf` from next to `SmoothGas.asi` if present, otherwise falls back to the Windows system Arial. ImGui 1.91.8 draws every glyph with one font and has no cross-font fallback, so the loaded font becomes the primary font for the whole menu in both languages; if no Cyrillic font is found the embedded Latin-only default (ProggyClean) is used and Russian shows missing glyphs.
 - **4 Customizable HUD Overlay Skins**:
   - `Linear Bar` (rounded bar with white preset tick markers at 40% opacity)
   - `Dial Gauge` (270 deg sweep, `135°` to `405°`, trigonometric needle)
@@ -107,7 +107,7 @@ holding scrolls/adjusts continuously at a rate-limited interval).
 - **Key bindings**: activating a binding row starts Key-Picker capture ("Press any key…"); `Esc` cancels the capture.
 - **Font scale**: `[Menu] MenuFontScale` (default `1.4`) scales all menu fonts for TV readability; `NavInitialDelayMs` (default `350`) and `NavRepeatRateMs` (default `90`) tune hold-to-repeat timing.
 - **Language**: the **Language** main-screen item switches the whole UI between English and Русский; the choice applies immediately and is saved with **Save Config (SmoothGas.ini)** (`[Menu] Language=en|ru`, default `en`). Navigation works identically in both languages.
-- **Cyrillic font**: Russian menu text requires a Cyrillic-capable TTF. SmoothGas probes `SmoothGasFont.ttf` next to `SmoothGas.asi`, then the Windows system Arial (present on every Windows install). The embedded default font is Latin-only, so if no Cyrillic font is found, Russian text may show missing glyphs (English stays unaffected); `SmoothGas.log` records which font was loaded.
+- **Cyrillic font**: Russian menu text requires a Cyrillic-capable TTF. SmoothGas probes `SmoothGasFont.ttf` next to `SmoothGas.asi`, then the Windows system Arial (present on every Windows install) and loads the first one found as the primary menu font with a Latin+Cyrillic glyph range. ImGui 1.91.8 cannot mix fonts per glyph, so the whole menu (both languages) renders with that font; if none is found the embedded Latin-only default (ProggyClean) is used and Russian text shows missing glyphs. `SmoothGas.log` records which font was loaded.
 - The mouse still works everywhere (clicking rows, dragging sliders, dragging the HUD overlay); navigation is additive, not a replacement.
 - While the menu is open, all game input is isolated so navigation input never leaks into gameplay — see **Input Isolation While the Menu Is Open** below.
 
