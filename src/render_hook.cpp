@@ -699,6 +699,13 @@ void LoadMenuFonts(ImGuiIO& io) {
     // b) Windows system Arial.
     wchar_t systemDir[MAX_PATH] = {};
     if (GetSystemWindowsDirectoryW(systemDir, MAX_PATH) > 0) {
+        // GetSystemWindowsDirectoryW returns e.g. L"C:\Windows" with no
+        // trailing separator; normalize it so the Fonts subpath joins
+        // correctly (otherwise the probe path would be L"C:\WindowsFonts\arial.ttf").
+        const size_t dirLen = wcslen(systemDir);
+        if (dirLen > 0 && dirLen + 1 < MAX_PATH && systemDir[dirLen - 1] != L'\\') {
+            systemDir[dirLen] = L'\\';
+        }
         swprintf(candidates[candidateCount].path, MAX_PATH,
                  L"%lsFonts\\arial.ttf", systemDir);
         candidates[candidateCount].source = "Windows system Arial";
