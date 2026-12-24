@@ -656,6 +656,106 @@ bool QueryDummyDx12Vtables(void **outPresent, void **outPresent1,
   return ok;
 }
 
+// Pixel size matching ImGui's embedded default font (ProggyClean) so the
+// default and Cyrillic fonts render at a consistent scale.
+constexpr float kMenuFontPixelSize = 13.0f;
+
+struct FontCandidate {
+    wchar_t path[MAX_PATH];
+    const char* source;
+};
+
+// ImGui 1.91.8 renders every glyph with a single font — the current font,
+// io.Fonts->Fonts[0] — and has NO automatic cross-font glyph fallback: a glyph
+// missing from that font is drawn as the font's '?' fallback character (see
+// ImFont::FindGlyph / FallbackGlyph in imgui_draw.cpp). Adding a second font
+// therefore does not make Cyrillic render; the text still comes from Fonts[0].
+// To support Russian we must load ONE font that contains both Latin and Cyrillic
+// glyphs and make it the primary (first) font. We load it with the persistent
+// GetGlyphRangesCyrillic() range (Basic Latin + Cyrillic) so that single font
+// covers the English and Russian menu text (including the native language names).
+// io.FontGlobalScale (menuFontScale)
+// keeps working with whichever font ends up loaded.
+//
+// Candidates are probed in order:
+//   a. SmoothGasFont.ttf next to SmoothGas.asi (user-provided override)
+//   b. Windows system Arial (ships with every Windows install)
+// If none is found the embedded default font (ProggyClean, Latin-only) is used
+// as a fallback: English renders fine, Russian shows missing glyphs.
+void LoadMenuFonts(ImGuiIO& io) {
+    // Persistent glyph ranges covering Basic Latin + Latin Supplement (0x20-0xFF)
+    // and Cyrillic (0x400-0x52F) — enough for the English and Russian menu text.
+    // The array MUST be persistent: ImGui stores the GlyphRanges pointer and reads
+    // it during the atlas build, so a stack-local array would dangle and crash
+    // (imgui_draw.cpp explicitly warns that a non-persistent pointer is a user
+    // error). GetGlyphRangesCyrillic() returns a static array, so the pointer
+    // stays valid for the lifetime of the context.
+    const ImWchar* glyphRanges = io.Fonts->GetGlyphRangesCyrillic();
+
+    FontCandidate candidates[2];
+    int candidateCount = 0;
+
+    // a) User-provided override next to the plugin.
+    wchar_t modulePath[MAX_PATH] = {};
+    const DWORD moduleLen = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
+    if (moduleLen > 0 && moduleLen < MAX_PATH) {
+        wchar_t* lastSlash = wcsrchr(modulePath, L'\\');
+        if (lastSlash != nullptr) {
+            *lastSlash = L'\0';  // keep the plugin directory with its separator
+            swprintf(candidates[candidateCount].path, MAX_PATH,
+                     L"%lsSmoothGasFont.ttf", modulePath);
+            candidates[candidateCount].source = "SmoothGasFont.ttf next to the plugin";
+            ++candidateCount;
+        }
+    }
+
+    // b) Windows system Arial.
+    wchar_t systemDir[MAX_PATH] = {};
+    if (GetSystemWindowsDirectoryW(systemDir, MAX_PATH) > 0) {
+        // GetSystemWindowsDirectoryW returns e.g. L"C:\Windows" with no
+        // trailing separator; normalize it so the Fonts subpath joins
+        // correctly (otherwise the probe path would be L"C:\WindowsFonts\arial.ttf").
+        const size_t dirLen = wcslen(systemDir);
+        if (dirLen > 0 && dirLen + 1 < MAX_PATH && systemDir[dirLen - 1] != L'\\') {
+            systemDir[dirLen] = L'\\';
+        }
+        swprintf(candidates[candidateCount].path, MAX_PATH,
+                 L"%lsFonts\\arial.ttf", systemDir);
+        candidates[candidateCount].source = "Windows system Arial";
+        ++candidateCount;
+    }
+
+    for (int i = 0; i < candidateCount; ++i) {
+        if (GetFileAttributesW(candidates[i].path) == INVALID_FILE_ATTRIBUTES) {
+            continue;
+        }
+        // ImGui 1.91.8 takes an ANSI filename (it opens the file with the
+        // ANSI CRT APIs), so convert the wide path with the system code page.
+        char narrowPath[MAX_PATH] = {};
+        const int converted = WideCharToMultiByte(
+            CP_ACP, 0, candidates[i].path, -1,
+            narrowPath, MAX_PATH, nullptr, nullptr);
+        if (converted == 0) {
+            continue;
+        }
+        // Added FIRST so it becomes io.Fonts->Fonts[0] — the font ImGui renders
+        // all menu text with. It carries both Latin and Cyrillic glyphs, so the
+        // English and Russian menu (and the native language names) all render.
+        ImFont* font = io.Fonts->AddFontFromFileTTF(
+            narrowPath, kMenuFontPixelSize, nullptr, glyphRanges);
+        if (font != nullptr) {
+            LogMsg("INFO", std::string("Loaded menu font (Latin+Cyrillic): ") +
+                           candidates[i].source + ".");
+            return;
+        }
+    }
+
+    // No Latin+Cyrillic font available: fall back to the embedded default
+    // (ProggyClean, Latin-only). English renders fine; Russian shows '?'.
+    io.Fonts->AddFontDefault();
+    LogMsg("WARN", "No Latin+Cyrillic font found; Russian menu text may render as missing glyphs (English unaffected).");
+}
+
 bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
   if (pSwapChain == nullptr || g_d3d12Device == nullptr) {
     return false;
@@ -749,6 +849,11 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
   // keyboard navigation is intentionally left off to avoid double handling.
   io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
   ImGui::StyleColorsDark();
+
+  // Fonts: ProggyClean (Latin) stays first so the English UI is unchanged;
+  // a Cyrillic-capable font is added for Russian menu text with a graceful
+  // fallback to the default font when no TTF is available.
+  LoadMenuFonts(io);
 
   if (!ImGui_ImplWin32_Init(desc.OutputWindow)) {
     CleanupImGuiAndDeviceLocked();

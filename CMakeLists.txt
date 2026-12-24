@@ -56,6 +56,7 @@ set(SMOOTHGAS_SOURCES
     src/config.cpp
     src/gas_logic.cpp
     src/input_hook.cpp
+    src/i18n.cpp
     src/render_hook.cpp
     src/trainer_menu.cpp
     src/overlay_skins.cpp
@@ -66,6 +67,7 @@ set(SMOOTHGAS_HEADERS
     src/gas_logic.h
     src/gameinput_state.h
     src/input_hook.h
+    src/i18n.h
     src/render_hook.h
     src/trainer_menu.h
     src/overlay_skins.h

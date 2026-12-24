@@ -124,6 +124,29 @@ bool ParseBool(const CSimpleIniA& ini, const char* section, const char* key, boo
     return defaultValue;
 }
 
+// Trainer-menu UI language persistence: "en" / "ru". Missing or unknown
+// values fall back to the default (English), keeping old configs compatible.
+const char* LanguageToIniValue(I18n::Language language) {
+    switch (language) {
+        case I18n::Language::Russian:
+            return "ru";
+        case I18n::Language::English:
+        default:
+            return "en";
+    }
+}
+
+I18n::Language ParseLanguage(const CSimpleIniA& ini, const char* section, const char* key, I18n::Language defaultValue) {
+    const std::string cleaned = StripInlineComment(ini.GetValue(section, key, nullptr));
+    if (EqualsIgnoreCase(cleaned, "ru") || EqualsIgnoreCase(cleaned, "russian")) {
+        return I18n::Language::Russian;
+    }
+    if (EqualsIgnoreCase(cleaned, "en") || EqualsIgnoreCase(cleaned, "english")) {
+        return I18n::Language::English;
+    }
+    return defaultValue;
+}
+
 std::vector<uint8_t> ParsePresetLevels(const CSimpleIniA& ini, const char* section, const char* key, const std::vector<uint8_t>& defaultLevels) {
     const std::string cleaned = StripInlineComment(ini.GetValue(section, key, nullptr));
     if (cleaned.empty()) {
@@ -267,6 +290,8 @@ void PopulateIni(CSimpleIniA& ini, const ConfigData& cfg) {
                  "; Hold-to-repeat initial delay in milliseconds (50-1000).", true);
     ini.SetValue(kSecMenu, "NavRepeatRateMs", std::to_string(cfg.navRepeatRateMs).c_str(),
                  "; Repeat interval while a direction is held in milliseconds (20-500).", true);
+    ini.SetValue(kSecMenu, "Language", LanguageToIniValue(cfg.language),
+                 "; Trainer menu UI language: en = English, ru = Russian. Applies immediately to the whole menu.", true);
 }
 
 void ReadIni(const CSimpleIniA& ini, ConfigData& cfg) {
@@ -313,6 +338,7 @@ void ReadIni(const CSimpleIniA& ini, ConfigData& cfg) {
     cfg.menuFontScale = ParseFloat(ini, kSecMenu, "MenuFontScale", cfg.menuFontScale);
     cfg.navInitialDelayMs = ParseInt(ini, kSecMenu, "NavInitialDelayMs", cfg.navInitialDelayMs);
     cfg.navRepeatRateMs = ParseInt(ini, kSecMenu, "NavRepeatRateMs", cfg.navRepeatRateMs);
+    cfg.language = ParseLanguage(ini, kSecMenu, "Language", cfg.language);
 }
 
 }  // namespace
@@ -529,6 +555,10 @@ void ConfigManager::Sanitize(ConfigData& cfg) {
     cfg.menuFontScale = std::clamp(cfg.menuFontScale, 0.8f, 3.0f);
     cfg.navInitialDelayMs = std::clamp(cfg.navInitialDelayMs, 50, 1000);
     cfg.navRepeatRateMs = std::clamp(cfg.navRepeatRateMs, 20, 500);
+    cfg.language = static_cast<I18n::Language>(std::clamp(
+        static_cast<int>(cfg.language),
+        0,
+        static_cast<int>(I18n::Language::Count) - 1));
 }
 
 bool LoadConfig(bool* outCreatedDefault) {

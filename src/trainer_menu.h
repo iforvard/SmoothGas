@@ -28,7 +28,9 @@ bool AttachWindow(HWND gameWindow);
 // Must be called BEFORE RenderHook::Shutdown() so ImGui teardown is safe.
 void Shutdown();
 
-// Renders the English-only Dear ImGui trainer menu when open.
+// Renders the Dear ImGui trainer menu when open. All menu text is localized
+// through the SmoothGas::I18n layer (English/Russian, persisted in
+// SmoothGas.ini [Menu] Language).
 // Fully keyboard/gamepad-navigable (arrow keys / D-pad, Enter/A, Esc/B,
 // LB/RB for values) with a Main -> Edit screen state machine and a
 // description hint line. Intended to be called once per frame between
@@ -38,7 +40,8 @@ void Render();
 bool IsMenuOpen() noexcept;
 void SetMenuOpen(bool open) noexcept;
 
-// Returns a human-readable English name for a Windows virtual-key code.
+// Returns a human-readable name for a Windows virtual-key code. Intentionally
+// language-neutral (key names and hex codes stay identical in both languages).
 std::string FormatVirtualKeyName(uint32_t vk);
 
 }  // namespace SmoothGas::TrainerMenu
