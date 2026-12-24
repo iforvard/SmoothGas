@@ -444,8 +444,9 @@ enum class MainItem : int {
     Overlay = 7,
     Hotkeys = 8,
     AdvancedLimits = 9,
-    System = 10,
-    Count = 11
+    Language = 10,
+    System = 11,
+    Count = 12
 };
 
 // Localized label and description TextIds per main-screen item (order matches
@@ -461,6 +462,7 @@ constexpr I18n::TextId kMainItemTextIds[static_cast<int>(MainItem::Count)] = {
     I18n::TextId::MainOverlay,
     I18n::TextId::MainHotkeys,
     I18n::TextId::MainAdvancedLimits,
+    I18n::TextId::MainLanguage,
     I18n::TextId::MainSystem
 };
 
@@ -476,6 +478,7 @@ constexpr I18n::TextId kMainItemDescriptionIds[static_cast<int>(MainItem::Count)
     I18n::TextId::DescOverlay,
     I18n::TextId::DescHotkeys,
     I18n::TextId::DescAdvancedLimits,
+    I18n::TextId::DescLanguage,
     I18n::TextId::DescSystem
 };
 
@@ -1497,6 +1500,33 @@ void RenderAdvancedLimitsEdit(ConfigData& cfg, bool& changed, const NavFrame& fr
     }
 }
 
+void RenderLanguageEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
+    RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::Language)]));
+
+    constexpr int rowCount = 1;
+    if (NavVerticalMoved(frame)) {
+        MoveSelection(g_editSelection, rowCount, frame);
+    }
+    g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
+
+    // Language names are shown in their own language regardless of the current
+    // UI language, so both options are always recognizable.
+    const char* languageItems[static_cast<int>(I18n::Language::Count)] = {
+        I18n::LanguageNativeName(I18n::Language::English),
+        I18n::LanguageNativeName(I18n::Language::Russian)
+    };
+    int languageIdx = static_cast<int>(cfg.language);
+    if (RenderCycleRow(I18n::T(I18n::TextId::MainLanguage), &languageIdx, languageItems,
+                       IM_ARRAYSIZE(languageItems), true, frame)) {
+        cfg.language = static_cast<I18n::Language>(languageIdx);
+        changed = true;
+        // Apply immediately: the whole menu re-renders in the new language and
+        // the choice is persisted through the normal config save path.
+        I18n::SetLanguage(cfg.language);
+        SetStatusMessage(I18n::T(I18n::TextId::StatusLanguageSet));
+    }
+}
+
 void RenderSystemEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     (void)cfg;
     (void)changed;
@@ -1573,6 +1603,9 @@ void RenderEditScreen(ConfigData& cfg, bool& changed, const NavFrame& frame) {
         case MainItem::AdvancedLimits:
             RenderAdvancedLimitsEdit(cfg, changed, frame);
             break;
+        case MainItem::Language:
+            RenderLanguageEdit(cfg, changed, frame);
+            break;
         case MainItem::System:
             RenderSystemEdit(cfg, changed, frame);
             break;
@@ -1587,6 +1620,10 @@ void Render() {
     io.MouseDrawCursor = open;
 
     ConfigData cfg = ConfigManager::Instance().GetSnapshot();
+
+    // Keep the translation layer in sync with the persisted language so the
+    // whole menu renders in the configured language (English by default).
+    I18n::SetLanguage(cfg.language);
 
     if (!open) {
         io.FontGlobalScale = 1.0f;
