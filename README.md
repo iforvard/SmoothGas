@@ -28,6 +28,9 @@ SmoothGas is a standalone Windows x64 `.asi` plugin that adds smooth analog thro
   - In hidden mode the script is fully inert: no tap gestures (double/triple-tap cruise), no brake/kill-switch hotkeys, no focus-loss resets, and no button interception at all. The **only** processed key is the menu toggle (`F8`).
   - The trainer menu still opens/closes with `F8`, so you can re-enable interception from the menu or re-edit `SmoothGas.ini`.
   - Disabling the switch immediately resets throttle to `0` so a previously held cruise value is never resumed.
+- **Localized Trainer Menu (English / Русский)**:
+  - The whole trainer menu UI is localized through an internal translation layer. Switch the language with the **Language** main-screen item (`English` / `Русский`); the choice applies immediately and persists in `SmoothGas.ini` (`[Menu] Language=en|ru`, default `en`).
+  - Russian text needs a Cyrillic-capable font: SmoothGas loads `SmoothGasFont.ttf` from next to `SmoothGas.asi` if present, otherwise falls back to the Windows system Arial. The embedded default font (ProggyClean) is Latin-only, so without a Cyrillic font Russian text may show missing glyphs; English is unaffected.
 - **4 Customizable HUD Overlay Skins**:
   - `Linear Bar` (rounded bar with white preset tick markers at 40% opacity)
   - `Dial Gauge` (270 deg sweep, `135°` to `405°`, trigonometric needle)
@@ -103,6 +106,8 @@ holding scrolls/adjusts continuously at a rate-limited interval).
 - **Edit screens**: selecting an item opens a bigger panel for that setting; `Esc` / `B` returns to the Main screen, `Esc` / `B` on the Main screen closes the menu.
 - **Key bindings**: activating a binding row starts Key-Picker capture ("Press any key…"); `Esc` cancels the capture.
 - **Font scale**: `[Menu] MenuFontScale` (default `1.4`) scales all menu fonts for TV readability; `NavInitialDelayMs` (default `350`) and `NavRepeatRateMs` (default `90`) tune hold-to-repeat timing.
+- **Language**: the **Language** main-screen item switches the whole UI between English and Русский; the choice applies immediately and is saved with **Save Config (SmoothGas.ini)** (`[Menu] Language=en|ru`, default `en`). Navigation works identically in both languages.
+- **Cyrillic font**: Russian menu text requires a Cyrillic-capable TTF. SmoothGas probes `SmoothGasFont.ttf` next to `SmoothGas.asi`, then the Windows system Arial (present on every Windows install). The embedded default font is Latin-only, so if no Cyrillic font is found, Russian text may show missing glyphs (English stays unaffected); `SmoothGas.log` records which font was loaded.
 - The mouse still works everywhere (clicking rows, dragging sliders, dragging the HUD overlay); navigation is additive, not a replacement.
 - While the menu is open, all game input is isolated so navigation input never leaks into gameplay — see **Input Isolation While the Menu Is Open** below.
 
@@ -151,7 +156,8 @@ SmoothGas/
     ├── gas_logic.{h,cpp}     # Throttle state machine & tap gestures
     ├── input_hook.{h,cpp}    # GameInput reading hooks with XInput fallback + menu input isolation
     ├── render_hook.{h,cpp}   # Fail-safe DX12 IDXGISwapChain hook & ImGui host
-    ├── trainer_menu.{h,cpp}  # English ImGui trainer menu & WndProc isolation
+    ├── trainer_menu.{h,cpp}  # Localized (EN/RU) ImGui trainer menu & WndProc isolation
+    ├── i18n.{h,cpp}          # Trainer-menu translation tables (English/Russian)
     └── overlay_skins.{h,cpp} # 4 HUD indicator skins + drag-and-drop
 ```
 
@@ -164,7 +170,7 @@ All settings are stored in `SmoothGas.ini` next to `SmoothGas.asi` across six se
 - `[TapGestures]` — double/triple-tap toggles, time windows, debounce, preset levels, behavior
 - `[Overlay]` — visibility, skin (`0..3`), position `(X, Y)`, scale, alpha, units (`RAW` / `%`)
 - `[Hotkeys]` — menu toggle key (`F1`–`F12`), emergency disengage kill-switch key
-- `[Menu]` — `MenuFontScale` (menu font scale for TV readability), `NavInitialDelayMs` / `NavRepeatRateMs` (keyboard/gamepad hold-to-repeat timing)
+- `[Menu]` — `MenuFontScale` (menu font scale for TV readability), `NavInitialDelayMs` / `NavRepeatRateMs` (keyboard/gamepad hold-to-repeat timing), `Language` (`en` / `ru` — trainer menu UI language, default `en`)
 
 Changes made in the in-game trainer menu take effect immediately and can be saved via **Save Config (SmoothGas.ini)**. Dragging the HUD overlay while the menu is open automatically saves the updated position on release.
 
