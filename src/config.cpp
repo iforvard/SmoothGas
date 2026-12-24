@@ -24,6 +24,7 @@ constexpr const char* kSecSpeed = "Speed";
 constexpr const char* kSecTapGestures = "TapGestures";
 constexpr const char* kSecOverlay = "Overlay";
 constexpr const char* kSecHotkeys = "Hotkeys";
+constexpr const char* kSecMenu = "Menu";
 
 std::string_view Trim(std::string_view sv) {
     while (!sv.empty() && std::isspace(static_cast<unsigned char>(sv.front()))) {
@@ -258,6 +259,14 @@ void PopulateIni(CSimpleIniA& ini, const ConfigData& cfg) {
                  "; Default VK_F8 (0x77).", true);
     ini.SetValue(kSecHotkeys, "EmergencyDisengageKey", FormatHexByte(cfg.emergencyDisengageKey).c_str(),
                  "; Default VK_ESCAPE (0x1B). Set to 0x00 to disable kill-switch hotkey.", true);
+
+    // [Menu]
+    ini.SetValue(kSecMenu, "MenuFontScale", FormatFloat(cfg.menuFontScale, 2).c_str(),
+                 "; ImGui font scale while the trainer menu is open (0.8-3.0). Higher = TV-friendly.", true);
+    ini.SetValue(kSecMenu, "NavInitialDelayMs", std::to_string(cfg.navInitialDelayMs).c_str(),
+                 "; Hold-to-repeat initial delay in milliseconds (50-1000).", true);
+    ini.SetValue(kSecMenu, "NavRepeatRateMs", std::to_string(cfg.navRepeatRateMs).c_str(),
+                 "; Repeat interval while a direction is held in milliseconds (20-500).", true);
 }
 
 void ReadIni(const CSimpleIniA& ini, ConfigData& cfg) {
@@ -299,6 +308,11 @@ void ReadIni(const CSimpleIniA& ini, ConfigData& cfg) {
     // [Hotkeys]
     cfg.toggleMenuKey = ParseVirtualKey(ini, kSecHotkeys, "ToggleMenuKey", cfg.toggleMenuKey);
     cfg.emergencyDisengageKey = ParseVirtualKey(ini, kSecHotkeys, "EmergencyDisengageKey", cfg.emergencyDisengageKey);
+
+    // [Menu]
+    cfg.menuFontScale = ParseFloat(ini, kSecMenu, "MenuFontScale", cfg.menuFontScale);
+    cfg.navInitialDelayMs = ParseInt(ini, kSecMenu, "NavInitialDelayMs", cfg.navInitialDelayMs);
+    cfg.navRepeatRateMs = ParseInt(ini, kSecMenu, "NavRepeatRateMs", cfg.navRepeatRateMs);
 }
 
 }  // namespace
@@ -508,6 +522,13 @@ void ConfigManager::Sanitize(ConfigData& cfg) {
 
     cfg.toggleMenuKey &= 0xFFu;
     cfg.emergencyDisengageKey &= 0xFFu;
+
+    if (!std::isfinite(cfg.menuFontScale)) {
+        cfg.menuFontScale = 1.4f;
+    }
+    cfg.menuFontScale = std::clamp(cfg.menuFontScale, 0.8f, 3.0f);
+    cfg.navInitialDelayMs = std::clamp(cfg.navInitialDelayMs, 50, 1000);
+    cfg.navRepeatRateMs = std::clamp(cfg.navRepeatRateMs, 20, 500);
 }
 
 bool LoadConfig(bool* outCreatedDefault) {

@@ -17,6 +17,7 @@
 #include "imgui.h"
 #include "imgui_impl_dx12.h"
 #include "imgui_impl_win32.h"
+#include "input_hook.h"
 
 namespace SmoothGas::RenderHook {
 namespace {
@@ -743,7 +744,10 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
   ImGui::CreateContext();
   ImGuiIO &io = ImGui::GetIO();
   io.IniFilename = nullptr;
-  io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+  // The trainer menu implements its own keyboard/gamepad navigation layer
+  // (arrow keys + XInput) with debounced hold-to-repeat; ImGui's built-in
+  // keyboard navigation is intentionally left off to avoid double handling.
+  io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
   ImGui::StyleColorsDark();
 
   if (!ImGui_ImplWin32_Init(desc.OutputWindow)) {
@@ -904,7 +908,13 @@ void RenderImGuiFrame(IDXGISwapChain *pSwapChain,
     }
 
     ImGui_ImplDX12_NewFrame();
-    ImGui_ImplWin32_NewFrame();
+    {
+        // ImGui's Win32 backend samples real key state for modifier workarounds
+        // (IsVkDown); mark this thread trusted so the trainer-menu keyboard
+        // isolation never blinds the backend's own sampling.
+        InputHook::TrustedKeyStateScope trustedKeyState;
+        ImGui_ImplWin32_NewFrame();
+    }
     ImGui::NewFrame();
 
     RenderCallback renderCb;

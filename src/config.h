@@ -77,6 +77,11 @@ struct ConfigData {
     // [Hotkeys]
     uint32_t toggleMenuKey = 0x77;               // Default VK_F8
     uint32_t emergencyDisengageKey = 0x1B;       // Default VK_ESCAPE (0 = disabled)
+
+    // [Menu]
+    float menuFontScale = 1.4f;                  // Range: 0.8..3.0 — ImGui font scale while the menu is open (TV readability)
+    int navInitialDelayMs = 350;                 // Range: 50..1000 — hold-to-repeat initial delay in milliseconds
+    int navRepeatRateMs = 90;                    // Range: 20..500 — repeat interval while a direction is held in milliseconds
 };
 
 // Thread-safe configuration manager backed by SimpleIni.
