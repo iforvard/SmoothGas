@@ -665,19 +665,35 @@ struct FontCandidate {
     const char* source;
 };
 
-// Loads menu fonts into the ImGui atlas:
-//   1. The embedded default font (ProggyClean.ttf, Latin-only) is always added
-//      first, so the English UI renders exactly as before. ImGui falls back to
-//      later fonts only for glyphs the first font lacks (e.g. Cyrillic).
-//   2. A Cyrillic-capable TTF is added with the Cyrillic glyph range for
-//      Russian menu text. Candidates are probed in order:
-//        a. SmoothGasFont.ttf next to SmoothGas.asi (user-provided override)
-//        b. Windows system Arial (ships with every Windows install)
-//      If none is found the default font remains; Russian text would show
-//      missing glyphs but English stays unaffected. io.FontGlobalScale
-//      (menuFontScale) keeps working with whichever font ends up loaded.
+// ImGui 1.91.8 renders every glyph with a single font — the current font,
+// io.Fonts->Fonts[0] — and has NO automatic cross-font glyph fallback: a glyph
+// missing from that font is drawn as the font's '?' fallback character (see
+// ImFont::FindGlyph / FallbackGlyph in imgui_draw.cpp). Adding a second font
+// therefore does not make Cyrillic render; the text still comes from Fonts[0].
+// To support Russian we must load ONE font that contains both Latin and Cyrillic
+// glyphs and make it the primary (first) font. We build a combined Basic-Latin +
+// Cyrillic glyph range so that single font covers the English and Russian menu
+// text (including the native language names). io.FontGlobalScale (menuFontScale)
+// keeps working with whichever font ends up loaded.
+//
+// Candidates are probed in order:
+//   a. SmoothGasFont.ttf next to SmoothGas.asi (user-provided override)
+//   b. Windows system Arial (ships with every Windows install)
+// If none is found the embedded default font (ProggyClean, Latin-only) is used
+// as a fallback: English renders fine, Russian shows missing glyphs.
 void LoadMenuFonts(ImGuiIO& io) {
-    io.Fonts->AddFontDefault();
+    // Combined glyph ranges: default (Latin) + Cyrillic, null-terminated.
+    ImWchar glyphRanges[128];
+    int rangeCount = 0;
+    const ImWchar* defRanges = io.Fonts->GetGlyphRangesDefault();
+    const ImWchar* cyrRanges = io.Fonts->GetGlyphRangesCyrillic();
+    for (; *defRanges != 0 && rangeCount < 127; ++defRanges) {
+        glyphRanges[rangeCount++] = *defRanges;
+    }
+    for (; *cyrRanges != 0 && rangeCount < 127; ++cyrRanges) {
+        glyphRanges[rangeCount++] = *cyrRanges;
+    }
+    glyphRanges[rangeCount] = 0;
 
     FontCandidate candidates[2];
     int candidateCount = 0;
@@ -725,17 +741,22 @@ void LoadMenuFonts(ImGuiIO& io) {
         if (converted == 0) {
             continue;
         }
+        // Added FIRST so it becomes io.Fonts->Fonts[0] — the font ImGui renders
+        // all menu text with. It carries both Latin and Cyrillic glyphs, so the
+        // English and Russian menu (and the native language names) all render.
         ImFont* font = io.Fonts->AddFontFromFileTTF(
-            narrowPath, kMenuFontPixelSize, nullptr,
-            io.Fonts->GetGlyphRangesCyrillic());
+            narrowPath, kMenuFontPixelSize, nullptr, glyphRanges);
         if (font != nullptr) {
-            LogMsg("INFO", std::string("Loaded Cyrillic-capable menu font: ") +
+            LogMsg("INFO", std::string("Loaded menu font (Latin+Cyrillic): ") +
                            candidates[i].source + ".");
             return;
         }
     }
 
-    LogMsg("WARN", "No Cyrillic-capable font found; Russian menu text may render as missing glyphs (English unaffected).");
+    // No Latin+Cyrillic font available: fall back to the embedded default
+    // (ProggyClean, Latin-only). English renders fine; Russian shows '?'.
+    io.Fonts->AddFontDefault();
+    LogMsg("WARN", "No Latin+Cyrillic font found; Russian menu text may render as missing glyphs (English unaffected).");
 }
 
 bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
