@@ -671,9 +671,10 @@ struct FontCandidate {
 // ImFont::FindGlyph / FallbackGlyph in imgui_draw.cpp). Adding a second font
 // therefore does not make Cyrillic render; the text still comes from Fonts[0].
 // To support Russian we must load ONE font that contains both Latin and Cyrillic
-// glyphs and make it the primary (first) font. We build a combined Basic-Latin +
-// Cyrillic glyph range so that single font covers the English and Russian menu
-// text (including the native language names). io.FontGlobalScale (menuFontScale)
+// glyphs and make it the primary (first) font. We load it with the persistent
+// GetGlyphRangesCyrillic() range (Basic Latin + Cyrillic) so that single font
+// covers the English and Russian menu text (including the native language names).
+// io.FontGlobalScale (menuFontScale)
 // keeps working with whichever font ends up loaded.
 //
 // Candidates are probed in order:
@@ -682,18 +683,14 @@ struct FontCandidate {
 // If none is found the embedded default font (ProggyClean, Latin-only) is used
 // as a fallback: English renders fine, Russian shows missing glyphs.
 void LoadMenuFonts(ImGuiIO& io) {
-    // Combined glyph ranges: default (Latin) + Cyrillic, null-terminated.
-    ImWchar glyphRanges[128];
-    int rangeCount = 0;
-    const ImWchar* defRanges = io.Fonts->GetGlyphRangesDefault();
-    const ImWchar* cyrRanges = io.Fonts->GetGlyphRangesCyrillic();
-    for (; *defRanges != 0 && rangeCount < 127; ++defRanges) {
-        glyphRanges[rangeCount++] = *defRanges;
-    }
-    for (; *cyrRanges != 0 && rangeCount < 127; ++cyrRanges) {
-        glyphRanges[rangeCount++] = *cyrRanges;
-    }
-    glyphRanges[rangeCount] = 0;
+    // Persistent glyph ranges covering Basic Latin + Latin Supplement (0x20-0xFF)
+    // and Cyrillic (0x400-0x52F) — enough for the English and Russian menu text.
+    // The array MUST be persistent: ImGui stores the GlyphRanges pointer and reads
+    // it during the atlas build, so a stack-local array would dangle and crash
+    // (imgui_draw.cpp explicitly warns that a non-persistent pointer is a user
+    // error). GetGlyphRangesCyrillic() returns a static array, so the pointer
+    // stays valid for the lifetime of the context.
+    const ImWchar* glyphRanges = io.Fonts->GetGlyphRangesCyrillic();
 
     FontCandidate candidates[2];
     int candidateCount = 0;
