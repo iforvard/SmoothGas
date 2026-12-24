@@ -709,8 +709,17 @@ void LoadMenuFonts(ImGuiIO& io) {
         if (GetFileAttributesW(candidates[i].path) == INVALID_FILE_ATTRIBUTES) {
             continue;
         }
+        // ImGui 1.91.8 takes an ANSI filename (it opens the file with the
+        // ANSI CRT APIs), so convert the wide path with the system code page.
+        char narrowPath[MAX_PATH] = {};
+        const int converted = WideCharToMultiByte(
+            CP_ACP, 0, candidates[i].path, -1,
+            narrowPath, MAX_PATH, nullptr, nullptr);
+        if (converted == 0) {
+            continue;
+        }
         ImFont* font = io.Fonts->AddFontFromFileTTF(
-            candidates[i].path, kMenuFontPixelSize, nullptr,
+            narrowPath, kMenuFontPixelSize, nullptr,
             io.Fonts->GetGlyphRangesCyrillic());
         if (font != nullptr) {
             LogMsg("INFO", std::string("Loaded Cyrillic-capable menu font: ") +
