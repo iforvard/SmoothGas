@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "i18n.h"
+
 namespace SmoothGas {
 
 enum class OperationMode : int {
@@ -82,6 +84,7 @@ struct ConfigData {
     float menuFontScale = 1.4f;                  // Range: 0.8..3.0 — ImGui font scale while the menu is open (TV readability)
     int navInitialDelayMs = 350;                 // Range: 50..1000 — hold-to-repeat initial delay in milliseconds
     int navRepeatRateMs = 90;                    // Range: 20..500 — repeat interval while a direction is held in milliseconds
+    I18n::Language language = I18n::Language::English;  // Trainer-menu UI language ("en"/"ru" in SmoothGas.ini)
 };
 
 // Thread-safe configuration manager backed by SimpleIni.
