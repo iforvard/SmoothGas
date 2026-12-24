@@ -21,7 +21,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Configure CMake (Visual Studio 2022 x64)
         shell: pwsh
@@ -35,7 +35,7 @@ jobs:
         shell: pwsh
         run: ctest --test-dir build -C Release --output-on-failure
 
-      - name: Package release archive
+      - name: Package build output
         id: package
         shell: pwsh
         run: |
@@ -46,38 +46,45 @@ jobs:
             throw "Expected output binary not found: $asiPath"
           }
 
-          if ($env:GITHUB_REF -like "refs/tags/v*") {
+          $isTag = $env:GITHUB_REF -like "refs/tags/v*"
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $timestamp = Get-Date -Format "yyyyMMdd-HHmmss"
+
+          if ($isTag) {
             $version = $env:GITHUB_REF_NAME
+            $isPrerelease = $version -match "-(alpha|beta|rc)"
+            $zipName = "SmoothGas-$version-win-x64.zip"
+
+            $stageDir = "dist"
+            if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
+            New-Item -ItemType Directory -Path $stageDir | Out-Null
+
+            Copy-Item $asiPath "$stageDir/SmoothGas.asi"
+            Copy-Item "config/SmoothGas.ini" "$stageDir/SmoothGas.ini"
+            Copy-Item "README.md" "$stageDir/README.md"
+            Copy-Item "LICENSE" "$stageDir/LICENSE"
+
+            Compress-Archive -Path "$stageDir/*" -DestinationPath $zipName -Force
+
+            "is_tag=true" >> $env:GITHUB_OUTPUT
+            "version=$version" >> $env:GITHUB_OUTPUT
+            "zip_name=$zipName" >> $env:GITHUB_OUTPUT
+            "is_prerelease=$($isPrerelease.ToString().ToLower())" >> $env:GITHUB_OUTPUT
           } else {
-            $shortSha = $env:GITHUB_SHA.Substring(0, 7)
-            $version = "dev-$shortSha"
+            $buildTag = "dev-$shortSha-$timestamp"
+            $uniqueAsiName = "SmoothGas_${buildTag}.asi"
+            Copy-Item $asiPath $uniqueAsiName -Force
+
+            "is_tag=false" >> $env:GITHUB_OUTPUT
+            "version=$buildTag" >> $env:GITHUB_OUTPUT
+            "asi_file=$uniqueAsiName" >> $env:GITHUB_OUTPUT
           }
 
-          $isPrerelease = $version -match "-(alpha|beta|rc)"
-          $zipName = "SmoothGas-$version-win-x64.zip"
-
-          $stageDir = "dist"
-          if (Test-Path $stageDir) { Remove-Item -Recurse -Force $stageDir }
-          New-Item -ItemType Directory -Path $stageDir | Out-Null
-
-          Copy-Item $asiPath "$stageDir/SmoothGas.asi"
-          Copy-Item "config/SmoothGas.ini" "$stageDir/SmoothGas.ini"
-          Copy-Item "README.md" "$stageDir/README.md"
-          Copy-Item "LICENSE" "$stageDir/LICENSE"
-
-          Compress-Archive -Path "$stageDir/*" -DestinationPath $zipName -Force
-
-          "version=$version" >> $env:GITHUB_OUTPUT
-          "zip_name=$zipName" >> $env:GITHUB_OUTPUT
-          "is_prerelease=$($isPrerelease.ToString().ToLower())" >> $env:GITHUB_OUTPUT
-
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: SmoothGas-${{ steps.package.outputs.version }}-win-x64
-          path: |
-            build/Release/SmoothGas.asi
-            ${{ steps.package.outputs.zip_name }}
+          path: ${{ steps.package.outputs.is_tag == 'true' && steps.package.outputs.zip_name || steps.package.outputs.asi_file }}
           if-no-files-found: error
 
       - name: Publish GitHub Release
