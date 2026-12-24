@@ -656,6 +656,72 @@ bool QueryDummyDx12Vtables(void **outPresent, void **outPresent1,
   return ok;
 }
 
+// Pixel size matching ImGui's embedded default font (ProggyClean) so the
+// default and Cyrillic fonts render at a consistent scale.
+constexpr float kMenuFontPixelSize = 13.0f;
+
+struct FontCandidate {
+    wchar_t path[MAX_PATH];
+    const char* source;
+};
+
+// Loads menu fonts into the ImGui atlas:
+//   1. The embedded default font (ProggyClean.ttf, Latin-only) is always added
+//      first, so the English UI renders exactly as before. ImGui falls back to
+//      later fonts only for glyphs the first font lacks (e.g. Cyrillic).
+//   2. A Cyrillic-capable TTF is added with the Cyrillic glyph range for
+//      Russian menu text. Candidates are probed in order:
+//        a. SmoothGasFont.ttf next to SmoothGas.asi (user-provided override)
+//        b. Windows system Arial (ships with every Windows install)
+//      If none is found the default font remains; Russian text would show
+//      missing glyphs but English stays unaffected. io.FontGlobalScale
+//      (menuFontScale) keeps working with whichever font ends up loaded.
+void LoadMenuFonts(ImGuiIO& io) {
+    io.Fonts->AddFontDefault();
+
+    FontCandidate candidates[2];
+    int candidateCount = 0;
+
+    // a) User-provided override next to the plugin.
+    wchar_t modulePath[MAX_PATH] = {};
+    const DWORD moduleLen = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
+    if (moduleLen > 0 && moduleLen < MAX_PATH) {
+        wchar_t* lastSlash = wcsrchr(modulePath, L'\\');
+        if (lastSlash != nullptr) {
+            *lastSlash = L'\0';  // keep the plugin directory with its separator
+            swprintf(candidates[candidateCount].path, MAX_PATH,
+                     L"%lsSmoothGasFont.ttf", modulePath);
+            candidates[candidateCount].source = "SmoothGasFont.ttf next to the plugin";
+            ++candidateCount;
+        }
+    }
+
+    // b) Windows system Arial.
+    wchar_t systemDir[MAX_PATH] = {};
+    if (GetSystemWindowsDirectoryW(systemDir, MAX_PATH) > 0) {
+        swprintf(candidates[candidateCount].path, MAX_PATH,
+                 L"%lsFonts\\arial.ttf", systemDir);
+        candidates[candidateCount].source = "Windows system Arial";
+        ++candidateCount;
+    }
+
+    for (int i = 0; i < candidateCount; ++i) {
+        if (GetFileAttributesW(candidates[i].path) == INVALID_FILE_ATTRIBUTES) {
+            continue;
+        }
+        ImFont* font = io.Fonts->AddFontFromFileTTF(
+            candidates[i].path, kMenuFontPixelSize, nullptr,
+            io.Fonts->GetGlyphRangesCyrillic());
+        if (font != nullptr) {
+            LogMsg("INFO", std::string("Loaded Cyrillic-capable menu font: ") +
+                           candidates[i].source + ".");
+            return;
+        }
+    }
+
+    LogMsg("WARN", "No Cyrillic-capable font found; Russian menu text may render as missing glyphs (English unaffected).");
+}
+
 bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
   if (pSwapChain == nullptr || g_d3d12Device == nullptr) {
     return false;
@@ -749,6 +815,11 @@ bool InitImGuiForDx12Locked(IDXGISwapChain *pSwapChain, HWND *outWindow) {
   // keyboard navigation is intentionally left off to avoid double handling.
   io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
   ImGui::StyleColorsDark();
+
+  // Fonts: ProggyClean (Latin) stays first so the English UI is unchanged;
+  // a Cyrillic-capable font is added for Russian menu text with a graceful
+  // fallback to the default font when no TTF is available.
+  LoadMenuFonts(io);
 
   if (!ImGui_ImplWin32_Init(desc.OutputWindow)) {
     CleanupImGuiAndDeviceLocked();
