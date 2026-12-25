@@ -79,6 +79,10 @@ bool g_minHookInitializedByUs = false;
 
 std::atomic<HWND> g_gameWindow{nullptr};
 
+// Large help-panel font handle (nullptr when no Latin+Cyrillic TTF is
+// available). Lives with the ImGui font atlas; cleared on context teardown.
+ImFont* g_menuHelpFont = nullptr;
+
 // DX12 state
 ID3D12Device *g_d3d12Device = nullptr;
 ID3D12CommandQueue *g_d3d12CommandQueue = nullptr;
@@ -484,6 +488,8 @@ bool CleanupImGuiAndDeviceLocked() noexcept {
   if (ImGui::GetCurrentContext() != nullptr) {
     ImGui::DestroyContext();
   }
+  // The font atlas (menu font + large help-panel font) dies with the context.
+  g_menuHelpFont = nullptr;
 
   ReleaseDx12FrameResourcesLocked();
   SafeRelease(g_d3d12RtvHeap);
@@ -660,6 +666,11 @@ bool QueryDummyDx12Vtables(void **outPresent, void **outPresent1,
 // default and Cyrillic fonts render at a consistent scale.
 constexpr float kMenuFontPixelSize = 13.0f;
 
+// Help-panel font: ~1.5x the menu font so the side-panel descriptions read
+// large and simple. Loaded from the same Latin+Cyrillic source as the menu
+// font and used only via ImGui::PushFont inside the help panel.
+constexpr float kMenuHelpFontPixelSize = kMenuFontPixelSize * 1.5f;
+
 struct FontCandidate {
     wchar_t path[MAX_PATH];
     const char* source;
@@ -676,6 +687,10 @@ struct FontCandidate {
 // covers the English and Russian menu text (including the native language names).
 // io.FontGlobalScale (menuFontScale)
 // keeps working with whichever font ends up loaded.
+//
+// A second, larger font (~1.5x) is loaded from the SAME Latin+Cyrillic source
+// for the trainer-menu help panel. It is applied only via ImGui::PushFont
+// inside the panel, so menu text keeps rendering with Fonts[0] as before.
 //
 // Candidates are probed in order:
 //   a. SmoothGasFont.ttf next to SmoothGas.asi (user-provided override)
@@ -746,6 +761,17 @@ void LoadMenuFonts(ImGuiIO& io) {
         if (font != nullptr) {
             LogMsg("INFO", std::string("Loaded menu font (Latin+Cyrillic): ") +
                            candidates[i].source + ".");
+            // Large help-panel font from the same Latin+Cyrillic source so the
+            // Russian descriptions keep full glyph coverage. It is applied
+            // only via PushFont inside the help panel; the menu's own text
+            // rendering (Fonts[0]) is untouched.
+            g_menuHelpFont = io.Fonts->AddFontFromFileTTF(
+                narrowPath, kMenuHelpFontPixelSize, nullptr, glyphRanges);
+            if (g_menuHelpFont != nullptr) {
+                LogMsg("INFO", "Loaded large help-panel font (Latin+Cyrillic).");
+            } else {
+                LogMsg("WARN", "Help-panel font load failed; panel falls back to the menu font.");
+            }
             return;
         }
     }
@@ -1460,6 +1486,10 @@ bool IsBypassed() noexcept {
 
 HWND GetGameWindow() noexcept {
   return g_gameWindow.load(std::memory_order_acquire);
+}
+
+ImFont* GetMenuHelpFont() noexcept {
+  return g_menuHelpFont;
 }
 
 } // namespace SmoothGas::RenderHook
