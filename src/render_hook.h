@@ -11,6 +11,11 @@
 #endif
 #include <windows.h>
 
+// Forward-declared ImGui type (render_hook.h stays ImGui-header-free).
+// Declared at global scope so it names ImGui's ::ImFont, not a namespace-local
+// distinct type.
+struct ImFont;
+
 namespace SmoothGas::RenderHook {
 
 using LogCallback =
@@ -45,5 +50,12 @@ bool IsInitialized() noexcept;
 bool IsImGuiReady() noexcept;
 bool IsBypassed() noexcept;
 HWND GetGameWindow() noexcept;
+
+// Returns the large help-panel font (Latin+Cyrillic, ~1.5x the menu font
+// size), loaded together with the menu font in LoadMenuFonts. Used via
+// ImGui::PushFont inside the trainer-menu help panel only; the global menu
+// font is unchanged. Returns nullptr when no Latin+Cyrillic TTF was
+// available (the panel then falls back to the default menu font).
+ImFont* GetMenuHelpFont() noexcept;
 
 } // namespace SmoothGas::RenderHook
