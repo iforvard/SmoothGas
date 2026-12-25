@@ -166,7 +166,10 @@ void Render() {
         }
 
         if (!g_title.empty()) {
-            ImGui::TextUnformatted(g_title.c_str());
+            // TextWrapped, not TextUnformatted: raw text would draw one
+            // unwrapped line running past the panel edge. The "%s" form keeps
+            // literal '%' characters inside the text safe.
+            ImGui::TextWrapped("%s", g_title.c_str());
             ImGui::Separator();
             ImGui::Spacing();
         }
@@ -181,7 +184,9 @@ void Render() {
                                   ImGuiChildFlags_None,
                                   ImGuiWindowFlags_NoScrollbar |
                                       ImGuiWindowFlags_NoNavFocus)) {
-                ImGui::TextUnformatted(g_body.c_str());
+                // Wraps at the child's width, so long descriptions become
+                // multiple lines and the auto-scroll has something to scroll.
+                ImGui::TextWrapped("%s", g_body.c_str());
                 ImGui::EndChild();
             }
         }
