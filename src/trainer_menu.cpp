@@ -23,6 +23,7 @@
 #include "i18n.h"
 #include "imgui.h"
 #include "input_hook.h"
+#include "menu_help_panel.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
     HWND hWnd,
@@ -482,6 +483,106 @@ constexpr I18n::TextId kMainItemDescriptionIds[static_cast<int>(MainItem::Count)
     I18n::TextId::DescSystem
 };
 
+// Deep help-panel description per main-screen item (order matches MainItem
+// and the label/description arrays above). Shown in the side help panel.
+constexpr I18n::TextId kMainHelpIds[static_cast<int>(MainItem::Count)] = {
+    I18n::TextId::HelpMainOperationMode,
+    I18n::TextId::HelpMainInterceptControl,
+    I18n::TextId::HelpMainInputSource,
+    I18n::TextId::HelpMainKeyBindings,
+    I18n::TextId::HelpMainThrottleResponse,
+    I18n::TextId::HelpMainTapGestures,
+    I18n::TextId::HelpMainCruisePresets,
+    I18n::TextId::HelpMainOverlay,
+    I18n::TextId::HelpMainHotkeys,
+    I18n::TextId::HelpMainAdvancedLimits,
+    I18n::TextId::HelpMainLanguage,
+    I18n::TextId::HelpMainSystem
+};
+
+// Per-value effect texts for cycle rows, parallel to each row's item list.
+constexpr I18n::TextId kModeValueEffectIds[3] = {
+    I18n::TextId::HelpValueModeSmoothCoast,
+    I18n::TextId::HelpValueModeSmoothRelease,
+    I18n::TextId::HelpValueModeDirect
+};
+constexpr I18n::TextId kSourceValueEffectIds[3] = {
+    I18n::TextId::HelpValueSourceGamepadOnly,
+    I18n::TextId::HelpValueSourceKeyboardOnly,
+    I18n::TextId::HelpValueSourceHybrid
+};
+constexpr I18n::TextId kBehaviorValueEffectIds[2] = {
+    I18n::TextId::HelpValueBehaviorCycleList,
+    I18n::TextId::HelpValueBehaviorFixedSlot
+};
+constexpr I18n::TextId kSkinValueEffectIds[4] = {
+    I18n::TextId::HelpValueSkinLinearBar,
+    I18n::TextId::HelpValueSkinDialGauge,
+    I18n::TextId::HelpValueSkinRallyArc,
+    I18n::TextId::HelpValueSkinMinimalBadge
+};
+constexpr I18n::TextId kUnitsValueEffectIds[2] = {
+    I18n::TextId::HelpValueUnitsRaw,
+    I18n::TextId::HelpValueUnitsPercent
+};
+constexpr I18n::TextId kLanguageValueEffectIds[2] = {
+    I18n::TextId::HelpValueLanguageEnglish,
+    I18n::TextId::HelpValueLanguageRussian
+};
+// Every menu-key choice shares the same effect text (count 1 -> clamped index 0).
+constexpr I18n::TextId kMenuKeyValueEffectIds[1] = {
+    I18n::TextId::HelpValueMenuKeyNow
+};
+
+// ---------------------------------------------------------------------------
+// Help-panel description selection.
+//
+// Rows register themselves while they render. Resolution order: the hovered
+// row (IsItemHovered) beats the keyboard-focused row, which beats the
+// section's general description. Cycle rows additionally carry the effect
+// text of the currently selected value. The panel consumes the winner at the
+// end of the frame (HelpPanel::SetContent / Render).
+// ---------------------------------------------------------------------------
+
+struct RowHelp {
+    I18n::TextId rowId = I18n::TextId::Count;      // parameter description
+    const I18n::TextId* valueEffectIds = nullptr;  // per-value effects (cycles)
+    int valueEffectCount = 0;
+};
+
+struct HelpCandidate {
+    std::string title;
+    I18n::TextId rowId = I18n::TextId::Count;
+    I18n::TextId valueId = I18n::TextId::Count;
+};
+
+bool g_helpHoverValid = false;
+bool g_helpFocusValid = false;
+HelpCandidate g_helpHover;
+HelpCandidate g_helpFocus;
+
+// ImGui id suffixes ("##...") are stripped so panel titles stay clean.
+std::string HelpTitleFromLabel(const char* label) {
+    std::string_view view(label);
+    const std::size_t suffix = view.find("##");
+    if (suffix != std::string_view::npos) {
+        view.remove_suffix(view.size() - suffix);
+    }
+    return std::string(view);
+}
+
+void RegisterRowHelp(const char* label, const RowHelp& help, bool focused, bool hovered,
+                     I18n::TextId valueId = I18n::TextId::Count) {
+    if (focused) {
+        g_helpFocus = HelpCandidate{HelpTitleFromLabel(label), help.rowId, valueId};
+        g_helpFocusValid = true;
+    }
+    if (hovered) {
+        g_helpHover = HelpCandidate{HelpTitleFromLabel(label), help.rowId, valueId};
+        g_helpHoverValid = true;
+    }
+}
+
 // Fills a const char* array with the localized strings for a list of TextIds
 // (used for cycle-row item lists).
 void BuildLocalizedItems(const I18n::TextId* ids, int count, const char** out) {
@@ -497,6 +598,8 @@ int g_editSelection = 0;
 void OpenEditScreen(int selection) {
     g_screen = MenuScreen::Edit;
     g_editSelection = selection;
+    // Screen change: the help panel starts fresh (scroll back at the top).
+    HelpPanel::Reset();
 }
 
 bool NavVerticalMoved(const NavFrame& frame) {
@@ -530,9 +633,11 @@ bool NavBackPressed(const NavFrame& frame) {
 // Row widgets shared by every edit screen. Each returns true when the value
 // changed (mouse click and keyboard/gamepad activation share one code path).
 
-bool RenderToggleRow(const char* label, bool* value, bool focused, const NavFrame& frame) {
+bool RenderToggleRow(const char* label, bool* value, bool focused, const RowHelp& help,
+                     const NavFrame& frame) {
     const NavRowHighlight highlight(focused);
     const bool mouseChanged = ImGui::Checkbox(label, value);
+    RegisterRowHelp(label, help, focused, ImGui::IsItemHovered());
     if (focused && NavActivatePressed(frame)) {
         *value = !*value;
         return true;
@@ -546,6 +651,7 @@ bool RenderCycleRow(
     const char* const* items,
     int itemCount,
     bool focused,
+    const RowHelp& help,
     const NavFrame& frame
 ) {
     char rowLabel[160] = {};
@@ -560,6 +666,13 @@ bool RenderCycleRow(
     const NavRowHighlight highlight(focused);
     const float rowHeight = focused ? kRowHeightFocused : kRowHeightNormal;
     const bool clicked = ImGui::Button(rowLabel, ImVec2(-1.0f, rowHeight));
+
+    // Effect text of the currently selected value (clamped into range).
+    I18n::TextId valueId = I18n::TextId::Count;
+    if (help.valueEffectIds != nullptr && help.valueEffectCount > 0) {
+        valueId = help.valueEffectIds[std::clamp(*value, 0, help.valueEffectCount - 1)];
+    }
+    RegisterRowHelp(label, help, focused, ImGui::IsItemHovered(), valueId);
 
     if (focused && (clicked || NavActivatePressed(frame) ||
                     frame.pressed[static_cast<int>(NavAction::Right)] ||
@@ -583,10 +696,12 @@ bool RenderSliderRow(
     const char* format,
     float step,
     bool focused,
+    const RowHelp& help,
     const NavFrame& frame
 ) {
     const NavRowHighlight highlight(focused);
     const bool widgetChanged = ImGui::SliderFloat(label, value, minValue, maxValue, format);
+    RegisterRowHelp(label, help, focused, ImGui::IsItemHovered());
 
     bool navChanged = false;
     if (focused) {
@@ -612,10 +727,12 @@ bool RenderIntSliderRow(
     const char* format,
     int step,
     bool focused,
+    const RowHelp& help,
     const NavFrame& frame
 ) {
     const NavRowHighlight highlight(focused);
     const bool widgetChanged = ImGui::SliderInt(label, value, minValue, maxValue, format);
+    RegisterRowHelp(label, help, focused, ImGui::IsItemHovered());
 
     bool navChanged = false;
     if (focused) {
@@ -633,11 +750,13 @@ bool RenderIntSliderRow(
     return widgetChanged || navChanged;
 }
 
-bool RenderActionRow(const char* label, bool focused, const NavFrame& frame) {
+bool RenderActionRow(const char* label, bool focused, const RowHelp& help,
+                     const NavFrame& frame) {
     const NavRowHighlight highlight(focused);
     const float rowHeight = focused ? kRowHeightFocused : kRowHeightNormal;
-    return ImGui::Button(label, ImVec2(-1.0f, rowHeight)) ||
-           (focused && NavActivatePressed(frame));
+    const bool clicked = ImGui::Button(label, ImVec2(-1.0f, rowHeight));
+    RegisterRowHelp(label, help, focused, ImGui::IsItemHovered());
+    return clicked || (focused && NavActivatePressed(frame));
 }
 
 void RenderKeyPickerRow(
@@ -647,6 +766,7 @@ void RenderKeyPickerRow(
     bool allowClear,
     const char* tooltip,
     bool focused,
+    const RowHelp& help,
     const NavFrame& frame
 ) {
     const bool isWaiting =
@@ -656,7 +776,8 @@ void RenderKeyPickerRow(
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
-    if (tooltip != nullptr && ImGui::IsItemHovered()) {
+    const bool labelHovered = ImGui::IsItemHovered();
+    if (tooltip != nullptr && labelHovered) {
         ImGui::SetTooltip("%s", tooltip);
     }
 
@@ -675,6 +796,7 @@ void RenderKeyPickerRow(
         ImGui::PushStyleColor(ImGuiCol_Button, kColorLock);
     }
     const bool bindClicked = ImGui::Button(btnText.c_str(), ImVec2(210.0f, 0.0f));
+    const bool bindHovered = ImGui::IsItemHovered();
     if (isWaiting) {
         ImGui::PopStyleColor();
     }
@@ -692,6 +814,7 @@ void RenderKeyPickerRow(
         SetStatusMessage(I18n::T(I18n::TextId::StatusPressKeyToBind));
     }
 
+    bool clearHovered = false;
     if (allowClear) {
         ImGui::SameLine();
         std::string clearId = std::string(I18n::T(I18n::TextId::ButtonClear)) +
@@ -700,7 +823,12 @@ void RenderKeyPickerRow(
             g_activeKeyBind.store(static_cast<int>(KeyBindTarget::None), std::memory_order_release);
             ApplyCapturedKey(target, 0x00);
         }
+        clearHovered = ImGui::IsItemHovered();
     }
+
+    // The row spans label text + bind button (+ optional clear button); any
+    // of them hovering counts as the row being hovered.
+    RegisterRowHelp(label, help, focused, labelHovered || bindHovered || clearHovered);
 }
 
 void RenderTelemetryHeader() {
@@ -966,6 +1094,8 @@ void SetMenuOpen(bool open) noexcept {
     InputHook::SetMenuOpen(open);
     if (!open) {
         g_activeKeyBind.store(static_cast<int>(KeyBindTarget::None), std::memory_order_release);
+        // Menu closed: clear the help panel content and its scroll state.
+        HelpPanel::Reset();
     }
     if (open && !wasOpen) {
         // Fresh navigation state on every open: Main screen, zeroed selections,
@@ -974,6 +1104,8 @@ void SetMenuOpen(bool open) noexcept {
         g_mainSelection = 0;
         g_editSelection = 0;
         ResetNavState();
+        // Fresh help panel on every open.
+        HelpPanel::Reset();
     }
 }
 
@@ -1056,6 +1188,8 @@ void RenderMainScreen(const NavFrame& frame) {
         if (ImGui::Button(I18n::T(kMainItemTextIds[i]), ImVec2(-1.0f, rowHeight))) {
             OpenEditScreen(i);
         }
+        RegisterRowHelp(I18n::T(kMainItemTextIds[i]),
+                        RowHelp{kMainHelpIds[i]}, focused, ImGui::IsItemHovered());
     }
 
     if (NavActivatePressed(frame)) {
@@ -1102,7 +1236,8 @@ void RenderOperationModeEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
     const char* modeItems[3] = {};
     BuildLocalizedItems(kModeIds, IM_ARRAYSIZE(kModeIds), modeItems);
     int modeIdx = static_cast<int>(cfg.mode);
-    if (RenderCycleRow(I18n::T(I18n::TextId::RowMode), &modeIdx, modeItems, IM_ARRAYSIZE(modeItems), true, frame)) {
+    if (RenderCycleRow(I18n::T(I18n::TextId::RowMode), &modeIdx, modeItems, IM_ARRAYSIZE(modeItems), true,
+                       RowHelp{I18n::TextId::HelpRowMode, kModeValueEffectIds, 3}, frame)) {
         cfg.mode = static_cast<OperationMode>(modeIdx);
         changed = true;
     }
@@ -1110,7 +1245,8 @@ void RenderOperationModeEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
 
 void RenderInterceptControlEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     RenderEditScreenHeader(I18n::T(kMainItemTextIds[static_cast<int>(MainItem::InterceptControl)]));
-    if (RenderToggleRow(I18n::T(I18n::TextId::RowInterceptControl), &cfg.interceptControl, true, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowInterceptControl), &cfg.interceptControl, true,
+                        RowHelp{I18n::TextId::HelpRowInterceptControl}, frame)) {
         changed = true;
         if (!cfg.interceptControl) {
             InputHook::EmergencyReset();
@@ -1133,7 +1269,8 @@ void RenderInputSourceEdit(ConfigData& cfg, bool& changed, const NavFrame& frame
     const char* sourceItems[3] = {};
     BuildLocalizedItems(kSourceIds, IM_ARRAYSIZE(kSourceIds), sourceItems);
     int sourceIdx = static_cast<int>(cfg.inputSource);
-    if (RenderCycleRow(I18n::T(I18n::TextId::MainInputSource), &sourceIdx, sourceItems, IM_ARRAYSIZE(sourceItems), true, frame)) {
+    if (RenderCycleRow(I18n::T(I18n::TextId::MainInputSource), &sourceIdx, sourceItems, IM_ARRAYSIZE(sourceItems), true,
+                       RowHelp{I18n::TextId::HelpRowInputSource, kSourceValueEffectIds, 3}, frame)) {
         cfg.inputSource = static_cast<InputSource>(sourceIdx);
         changed = true;
     }
@@ -1155,6 +1292,7 @@ void RenderKeyBindingsEdit(const ConfigData& cfg, const NavFrame& frame) {
         false,
         I18n::T(I18n::TextId::TipPrimaryThrottleKey),
         g_editSelection == 0,
+        RowHelp{I18n::TextId::HelpRowPrimaryThrottleKey},
         frame
     );
     RenderKeyPickerRow(
@@ -1164,6 +1302,7 @@ void RenderKeyBindingsEdit(const ConfigData& cfg, const NavFrame& frame) {
         true,
         I18n::T(I18n::TextId::TipSecondaryThrottleKey),
         g_editSelection == 1,
+        RowHelp{I18n::TextId::HelpRowSecondaryThrottleKey},
         frame
     );
     RenderKeyPickerRow(
@@ -1173,6 +1312,7 @@ void RenderKeyBindingsEdit(const ConfigData& cfg, const NavFrame& frame) {
         false,
         I18n::T(I18n::TextId::TipBrakeKey),
         g_editSelection == 2,
+        RowHelp{I18n::TextId::HelpRowBrakeKey},
         frame
     );
 }
@@ -1198,6 +1338,7 @@ void RenderThrottleResponseEdit(ConfigData& cfg, bool& changed, const NavFrame& 
             "%.1f s",
             0.1f,
             g_editSelection == 0,
+            RowHelp{I18n::TextId::HelpRowAccelerationTime},
             frame)) {
         cfg.rampUpSpeed = SpeedForFullScale(accelerationTime);
         changed = true;
@@ -1220,6 +1361,7 @@ void RenderThrottleResponseEdit(ConfigData& cfg, bool& changed, const NavFrame& 
             "%.1f s",
             0.1f,
             g_editSelection == 1,
+            RowHelp{I18n::TextId::HelpRowReleaseTime},
             frame)) {
         const float releaseSpeed = SpeedForFullScale(releaseTime);
         if (coastMode) {
@@ -1240,25 +1382,31 @@ void RenderTapGesturesEdit(ConfigData& cfg, bool& changed, const NavFrame& frame
     }
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
-    if (RenderToggleRow(I18n::T(I18n::TextId::RowEnableDoubleTap), &cfg.doubleTapEnabled, g_editSelection == 0, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowEnableDoubleTap), &cfg.doubleTapEnabled, g_editSelection == 0,
+                        RowHelp{I18n::TextId::HelpRowEnableDoubleTap}, frame)) {
         changed = true;
     }
-    if (RenderToggleRow(I18n::T(I18n::TextId::RowEnableTripleTap), &cfg.tripleTapEnabled, g_editSelection == 1, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowEnableTripleTap), &cfg.tripleTapEnabled, g_editSelection == 1,
+                        RowHelp{I18n::TextId::HelpRowEnableTripleTap}, frame)) {
         changed = true;
     }
     if (RenderIntSliderRow(I18n::T(I18n::TextId::RowDoubleTapWindow), &cfg.doubleTapWindowMs,
-                           100, 600, "%d ms", 5, g_editSelection == 2, frame)) {
+                           100, 600, "%d ms", 5, g_editSelection == 2,
+                           RowHelp{I18n::TextId::HelpRowDoubleTapWindow}, frame)) {
         changed = true;
     }
     if (RenderIntSliderRow(I18n::T(I18n::TextId::RowTripleTapWindow), &cfg.tripleTapWindowMs,
-                           100, 600, "%d ms", 5, g_editSelection == 3, frame)) {
+                           100, 600, "%d ms", 5, g_editSelection == 3,
+                           RowHelp{I18n::TextId::HelpRowTripleTapWindow}, frame)) {
         changed = true;
     }
     if (RenderIntSliderRow(I18n::T(I18n::TextId::RowDebounceConfirmation), &cfg.debounceConfirmationMs,
-                           50, 600, "%d ms", 5, g_editSelection == 4, frame)) {
+                           50, 600, "%d ms", 5, g_editSelection == 4,
+                           RowHelp{I18n::TextId::HelpRowDebounceConfirmation}, frame)) {
         changed = true;
     }
-    if (RenderToggleRow(I18n::T(I18n::TextId::RowCancelOnBrake), &cfg.cancelOnBrake, g_editSelection == 5, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowCancelOnBrake), &cfg.cancelOnBrake, g_editSelection == 5,
+                        RowHelp{I18n::TextId::HelpRowCancelOnBrake}, frame)) {
         changed = true;
     }
 
@@ -1270,7 +1418,8 @@ void RenderTapGesturesEdit(ConfigData& cfg, bool& changed, const NavFrame& frame
     BuildLocalizedItems(kBehaviorIds, IM_ARRAYSIZE(kBehaviorIds), behaviorItems);
     int behaviorIdx = static_cast<int>(cfg.tripleTapBehavior);
     if (RenderCycleRow(I18n::T(I18n::TextId::RowTripleTapBehavior), &behaviorIdx, behaviorItems,
-                       IM_ARRAYSIZE(behaviorItems), g_editSelection == 6, frame)) {
+                       IM_ARRAYSIZE(behaviorItems), g_editSelection == 6,
+                       RowHelp{I18n::TextId::HelpRowTripleTapBehavior, kBehaviorValueEffectIds, 2}, frame)) {
         cfg.tripleTapBehavior = static_cast<TripleTapBehavior>(behaviorIdx);
         changed = true;
     }
@@ -1311,7 +1460,8 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
 
         ImGui::SetNextItemWidth(300.0f);
         if (RenderIntSliderRow(sliderLabel, &levelVal, 1, 255, "%d", 5,
-                               g_editSelection == static_cast<int>(i), frame)) {
+                               g_editSelection == static_cast<int>(i),
+                               RowHelp{I18n::TextId::HelpRowPreset}, frame)) {
             cfg.presetLevels[i] = static_cast<uint8_t>(std::clamp(levelVal, 1, 255));
             changed = true;
             g_presetCsvDirty = true;
@@ -1326,12 +1476,18 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
                 changed = true;
                 g_presetCsvDirty = true;
             }
+            // Hovering the per-preset remove button describes the preset row.
+            if (ImGui::IsItemHovered()) {
+                RegisterRowHelp(sliderLabel, RowHelp{I18n::TextId::HelpRowPreset},
+                                g_editSelection == static_cast<int>(i), true);
+            }
         }
     }
 
     int nextRow = static_cast<int>(presetCount);
     if (presetCount < 8) {
-        if (RenderActionRow(I18n::T(I18n::TextId::ActionAddPreset), g_editSelection == nextRow, frame)) {
+        if (RenderActionRow(I18n::T(I18n::TextId::ActionAddPreset), g_editSelection == nextRow,
+                            RowHelp{I18n::TextId::HelpRowAddPreset}, frame)) {
             cfg.presetLevels.push_back(128);
             changed = true;
             g_presetCsvDirty = true;
@@ -1339,14 +1495,16 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
         ++nextRow;
     }
     if (presetCount > 1) {
-        if (RenderActionRow(I18n::T(I18n::TextId::ActionRemoveLastPreset), g_editSelection == nextRow, frame)) {
+        if (RenderActionRow(I18n::T(I18n::TextId::ActionRemoveLastPreset), g_editSelection == nextRow,
+                            RowHelp{I18n::TextId::HelpRowRemoveLastPreset}, frame)) {
             cfg.presetLevels.pop_back();
             changed = true;
             g_presetCsvDirty = true;
         }
         ++nextRow;
     }
-    if (RenderActionRow(I18n::T(I18n::TextId::ActionResetPresets), g_editSelection == nextRow, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionResetPresets), g_editSelection == nextRow,
+                        RowHelp{I18n::TextId::HelpRowResetPresets}, frame)) {
         cfg.presetLevels = {64, 128, 192, 255};
         changed = true;
         g_presetCsvDirty = true;
@@ -1358,6 +1516,7 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
     ImGui::Separator();
     ImGui::TextUnformatted(I18n::T(I18n::TextId::LabelRawCsv));
     ImGui::InputText(I18n::T(I18n::TextId::InputRawCsv), g_presetCsvBuffer, sizeof(g_presetCsvBuffer));
+    const bool csvHovered = ImGui::IsItemHovered();
     ImGui::SameLine();
     if (ImGui::Button(I18n::T(I18n::TextId::ButtonApplyCsv))) {
         std::vector<uint8_t> parsed = ParseCsvLevels(g_presetCsvBuffer);
@@ -1370,6 +1529,11 @@ void RenderCruisePresetsEdit(ConfigData& cfg, bool& changed, const NavFrame& fra
             SetStatusMessage(I18n::T(I18n::TextId::StatusCsvInvalid));
         }
     }
+    // The CSV field and its Apply button both describe the raw CSV row.
+    if (csvHovered || ImGui::IsItemHovered()) {
+        RegisterRowHelp(I18n::T(I18n::TextId::LabelRawCsv),
+                        RowHelp{I18n::TextId::HelpRowRawCsv}, false, true);
+    }
 }
 
 void RenderOverlayEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
@@ -1381,7 +1545,8 @@ void RenderOverlayEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     }
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
-    if (RenderToggleRow(I18n::T(I18n::TextId::RowShowOverlay), &cfg.showOverlay, g_editSelection == 0, frame)) {
+    if (RenderToggleRow(I18n::T(I18n::TextId::RowShowOverlay), &cfg.showOverlay, g_editSelection == 0,
+                        RowHelp{I18n::TextId::HelpRowShowOverlay}, frame)) {
         changed = true;
     }
 
@@ -1395,30 +1560,31 @@ void RenderOverlayEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     BuildLocalizedItems(kSkinIds, IM_ARRAYSIZE(kSkinIds), skinItems);
     int skinIdx = static_cast<int>(cfg.skin);
     if (RenderCycleRow(I18n::T(I18n::TextId::RowSkin), &skinIdx, skinItems, IM_ARRAYSIZE(skinItems),
-                       g_editSelection == 1, frame)) {
+                       g_editSelection == 1,
+                       RowHelp{I18n::TextId::HelpRowSkin, kSkinValueEffectIds, 4}, frame)) {
         cfg.skin = static_cast<OverlaySkin>(skinIdx);
         changed = true;
     }
 
     float positionX = cfg.positionX;
     if (RenderSliderRow(I18n::T(I18n::TextId::RowPositionX), &positionX, 0.0f, 7680.0f, "%.1f", 10.0f,
-                        g_editSelection == 2, frame)) {
+                        g_editSelection == 2, RowHelp{I18n::TextId::HelpRowPositionX}, frame)) {
         cfg.positionX = positionX;
         changed = true;
     }
     float positionY = cfg.positionY;
     if (RenderSliderRow(I18n::T(I18n::TextId::RowPositionY), &positionY, 0.0f, 7680.0f, "%.1f", 10.0f,
-                        g_editSelection == 3, frame)) {
+                        g_editSelection == 3, RowHelp{I18n::TextId::HelpRowPositionY}, frame)) {
         cfg.positionY = positionY;
         changed = true;
     }
 
     if (RenderSliderRow(I18n::T(I18n::TextId::RowScale), &cfg.scale, 0.5f, 2.0f, "%.2fx", 0.05f,
-                        g_editSelection == 4, frame)) {
+                        g_editSelection == 4, RowHelp{I18n::TextId::HelpRowScale}, frame)) {
         changed = true;
     }
     if (RenderSliderRow(I18n::T(I18n::TextId::RowAlpha), &cfg.alpha, 0.1f, 1.0f, "%.2f", 0.05f,
-                        g_editSelection == 5, frame)) {
+                        g_editSelection == 5, RowHelp{I18n::TextId::HelpRowAlpha}, frame)) {
         changed = true;
     }
 
@@ -1429,7 +1595,8 @@ void RenderOverlayEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     };
     int unitsIdx = static_cast<int>(cfg.units);
     if (RenderCycleRow(I18n::T(I18n::TextId::RowUnits), &unitsIdx, unitItems, IM_ARRAYSIZE(unitItems),
-                       g_editSelection == 6, frame)) {
+                       g_editSelection == 6,
+                       RowHelp{I18n::TextId::HelpRowUnits, kUnitsValueEffectIds, 2}, frame)) {
         cfg.units = static_cast<OverlayUnits>(unitsIdx);
         changed = true;
     }
@@ -1452,7 +1619,8 @@ void RenderHotkeysEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
         }
     }
     if (RenderCycleRow(I18n::T(I18n::TextId::RowToggleMenuKey), &toggleIdx, kFunctionKeyLabels, 12,
-                       g_editSelection == 0, frame)) {
+                       g_editSelection == 0,
+                       RowHelp{I18n::TextId::HelpRowToggleMenuKey, kMenuKeyValueEffectIds, 1}, frame)) {
         cfg.toggleMenuKey = kFunctionKeyCodes[toggleIdx];
         changed = true;
         SetStatusMessage(std::string(I18n::T(I18n::TextId::StatusMenuToggleKeySet)) + " " +
@@ -1466,6 +1634,7 @@ void RenderHotkeysEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
         true,
         I18n::T(I18n::TextId::TipKillSwitch),
         g_editSelection == 1,
+        RowHelp{I18n::TextId::HelpRowKillSwitch},
         frame
     );
 }
@@ -1480,7 +1649,8 @@ void RenderAdvancedLimitsEdit(ConfigData& cfg, bool& changed, const NavFrame& fr
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
     if (RenderIntSliderRow(I18n::T(I18n::TextId::RowTriggerThreshold), &cfg.triggerThreshold,
-                           0, 254, "%d", 5, g_editSelection == 0, frame)) {
+                           0, 254, "%d", 5, g_editSelection == 0,
+                           RowHelp{I18n::TextId::HelpRowTriggerThreshold}, frame)) {
         changed = true;
     }
 
@@ -1490,7 +1660,7 @@ void RenderAdvancedLimitsEdit(ConfigData& cfg, bool& changed, const NavFrame& fr
         1,
         100);
     if (RenderIntSliderRow(I18n::T(I18n::TextId::RowMaxThrottle), &throttleLimitPercent, 1, 100, "%d%%", 1,
-                           g_editSelection == 1, frame)) {
+                           g_editSelection == 1, RowHelp{I18n::TextId::HelpRowMaxThrottle}, frame)) {
         cfg.maxGas = std::max(
             1,
             static_cast<int>(std::lround(
@@ -1517,7 +1687,8 @@ void RenderLanguageEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     };
     int languageIdx = static_cast<int>(cfg.language);
     if (RenderCycleRow(I18n::T(I18n::TextId::MainLanguage), &languageIdx, languageItems,
-                       IM_ARRAYSIZE(languageItems), true, frame)) {
+                       IM_ARRAYSIZE(languageItems), true,
+                       RowHelp{I18n::TextId::HelpRowLanguage, kLanguageValueEffectIds, 2}, frame)) {
         cfg.language = static_cast<I18n::Language>(languageIdx);
         changed = true;
         // Apply immediately: the whole menu re-renders in the new language and
@@ -1538,12 +1709,14 @@ void RenderSystemEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     }
     g_editSelection = std::clamp(g_editSelection, 0, rowCount - 1);
 
-    if (RenderActionRow(I18n::T(I18n::TextId::ActionResetThrottle), g_editSelection == 0, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionResetThrottle), g_editSelection == 0,
+                        RowHelp{I18n::TextId::HelpRowResetThrottle}, frame)) {
         InputHook::EmergencyReset();
         SetStatusMessage(I18n::T(I18n::TextId::StatusThrottleReset));
         LogMsg("INFO", "Throttle register manually reset to 0.");
     }
-    if (RenderActionRow(I18n::T(I18n::TextId::ActionRestoreDefaults), g_editSelection == 1, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionRestoreDefaults), g_editSelection == 1,
+                        RowHelp{I18n::TextId::HelpRowRestoreDefaults}, frame)) {
         ConfigManager::Instance().RestoreDefaults();
         g_presetCsvDirty = true;
         SetStatusMessage(I18n::T(I18n::TextId::StatusDefaultsRestored));
@@ -1551,14 +1724,16 @@ void RenderSystemEdit(ConfigData& cfg, bool& changed, const NavFrame& frame) {
     }
 
     ImGui::PushStyleColor(ImGuiCol_Button, kColorDanger);
-    if (RenderActionRow(I18n::T(I18n::TextId::ActionEmergencyDisengage), g_editSelection == 2, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionEmergencyDisengage), g_editSelection == 2,
+                        RowHelp{I18n::TextId::HelpRowEmergencyDisengage}, frame)) {
         InputHook::EmergencyReset();
         SetStatusMessage(I18n::T(I18n::TextId::StatusEmergencyDisengage));
         LogMsg("INFO", "Emergency disengage button pressed.");
     }
     ImGui::PopStyleColor();
 
-    if (RenderActionRow(I18n::T(I18n::TextId::ActionSaveConfig), g_editSelection == 3, frame)) {
+    if (RenderActionRow(I18n::T(I18n::TextId::ActionSaveConfig), g_editSelection == 3,
+                        RowHelp{I18n::TextId::HelpRowSaveConfig}, frame)) {
         if (ConfigManager::Instance().SaveConfig()) {
             SetStatusMessage(I18n::T(I18n::TextId::StatusConfigSaved));
             LogMsg("INFO", "Configuration saved to SmoothGas.ini.");
@@ -1654,6 +1829,8 @@ void Render() {
         if (g_screen == MenuScreen::Edit) {
             g_screen = MenuScreen::Main;
             g_editSelection = 0;
+            // Screen change: the help panel starts fresh.
+            HelpPanel::Reset();
         } else {
             SetMenuOpen(false);
         }
@@ -1685,12 +1862,45 @@ void Render() {
     RenderTelemetryHeader();
     ImGui::Separator();
 
+    // Per-frame help candidates: rows register hover/focus while they render.
+    g_helpHoverValid = false;
+    g_helpFocusValid = false;
+
     bool changed = false;
     if (g_screen == MenuScreen::Edit) {
         RenderEditScreen(cfg, changed, frame);
     } else {
         RenderMainScreen(frame);
     }
+
+    // Resolve the help-panel description: the hovered row wins, then the
+    // keyboard-focused row, then the section's general description. Cycle
+    // rows append the effect text of the currently selected value.
+    const int sectionIndex =
+        std::clamp(g_mainSelection, 0, static_cast<int>(MainItem::Count) - 1);
+    const HelpCandidate* winner =
+        g_helpHoverValid ? &g_helpHover
+                         : (g_helpFocusValid ? &g_helpFocus : nullptr);
+    std::string helpTitle;
+    I18n::TextId helpRowId = I18n::TextId::Count;
+    I18n::TextId helpValueId = I18n::TextId::Count;
+    if (winner != nullptr) {
+        helpTitle = winner->title;
+        helpRowId = winner->rowId;
+        helpValueId = winner->valueId;
+    } else {
+        helpTitle = I18n::T(kMainItemTextIds[sectionIndex]);
+        helpRowId = kMainHelpIds[sectionIndex];
+    }
+    std::string helpBody =
+        (helpRowId != I18n::TextId::Count) ? I18n::T(helpRowId) : std::string();
+    if (helpValueId != I18n::TextId::Count) {
+        if (!helpBody.empty()) {
+            helpBody += "\n\n";
+        }
+        helpBody += I18n::T(helpValueId);
+    }
+    HelpPanel::SetContent(helpTitle, helpBody);
 
     if (changed) {
         ConfigManager::Instance().Update([&](ConfigData& target) {
@@ -1700,6 +1910,10 @@ void Render() {
 
     ImGui::End();
     ImGui::PopStyleVar(2);
+
+    // Help panel renders after the menu window so it can anchor to the
+    // menu's live position and size.
+    HelpPanel::Render();
 }
 
 }  // namespace SmoothGas::TrainerMenu
