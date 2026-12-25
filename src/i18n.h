@@ -142,6 +142,105 @@ enum class TextId : int {
     StatusConfigSaved,
     StatusSaveFailed,
 
+    // -----------------------------------------------------------------------
+    // Help-panel descriptions: large, plain-language texts shown beside the
+    // trainer menu while hovering/focusing an item. One long description per
+    // main-screen item, plus a description for every edit-screen row and an
+    // effect text for every cycle-row value. The short Desc* hint lines above
+    // stay unchanged; these are the deeper, side-panel versions.
+    // -----------------------------------------------------------------------
+
+    // Main-screen item help-panel descriptions.
+    HelpMainOperationMode,
+    HelpMainInterceptControl,
+    HelpMainInputSource,
+    HelpMainKeyBindings,
+    HelpMainThrottleResponse,
+    HelpMainTapGestures,
+    HelpMainCruisePresets,
+    HelpMainOverlay,
+    HelpMainHotkeys,
+    HelpMainAdvancedLimits,
+    HelpMainLanguage,
+    HelpMainSystem,
+
+    // Operation Mode edit screen: row description + per-mode value effects.
+    HelpRowMode,
+    HelpValueModeSmoothCoast,
+    HelpValueModeSmoothRelease,
+    HelpValueModeDirect,
+
+    // Intercept Control edit screen: toggle row description.
+    HelpRowInterceptControl,
+
+    // Input Source edit screen: row description + per-source value effects.
+    HelpRowInputSource,
+    HelpValueSourceGamepadOnly,
+    HelpValueSourceKeyboardOnly,
+    HelpValueSourceHybrid,
+
+    // Key Bindings edit screen: extended descriptions of the 3 key-picker rows.
+    HelpRowPrimaryThrottleKey,
+    HelpRowSecondaryThrottleKey,
+    HelpRowBrakeKey,
+
+    // Throttle Response edit screen: the 2 slider rows.
+    HelpRowAccelerationTime,
+    HelpRowReleaseTime,
+
+    // Tap Gestures edit screen: 7 rows + triple-tap behavior value effects.
+    HelpRowEnableDoubleTap,
+    HelpRowEnableTripleTap,
+    HelpRowDoubleTapWindow,
+    HelpRowTripleTapWindow,
+    HelpRowDebounceConfirmation,
+    HelpRowCancelOnBrake,
+    HelpRowTripleTapBehavior,
+    HelpValueBehaviorCycleList,
+    HelpValueBehaviorFixedSlot,
+
+    // Cruise Presets edit screen: preset sliders, actions, raw CSV field.
+    HelpRowPreset,
+    HelpRowAddPreset,
+    HelpRowRemoveLastPreset,
+    HelpRowResetPresets,
+    HelpRowRawCsv,
+
+    // Overlay edit screen: 7 rows + skin/units value effects.
+    HelpRowShowOverlay,
+    HelpRowSkin,
+    HelpValueSkinLinearBar,
+    HelpValueSkinDialGauge,
+    HelpValueSkinRallyArc,
+    HelpValueSkinMinimalBadge,
+    HelpRowPositionX,
+    HelpRowPositionY,
+    HelpRowScale,
+    HelpRowAlpha,
+    HelpRowUnits,
+    HelpValueUnitsRaw,
+    HelpValueUnitsPercent,
+
+    // Hotkeys edit screen: menu-key cycle (current-value effect) + kill switch.
+    HelpRowToggleMenuKey,
+    HelpValueMenuKeyNow,
+    HelpRowKillSwitch,
+
+    // Advanced Limits edit screen: the 2 slider rows.
+    HelpRowTriggerThreshold,
+    HelpRowMaxThrottle,
+
+    // Language edit screen: row description + per-language value effects.
+    HelpRowLanguage,
+    HelpValueLanguageEnglish,
+    HelpValueLanguageRussian,
+
+    // System edit screen: the 4 action buttons.
+    HelpRowResetThrottle,
+    HelpRowRestoreDefaults,
+    HelpRowEmergencyDisengage,
+    HelpRowSaveConfig,
+
     Count
 };
 
