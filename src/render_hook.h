@@ -11,10 +11,12 @@
 #endif
 #include <windows.h>
 
-namespace SmoothGas::RenderHook {
-
 // Forward-declared ImGui type (render_hook.h stays ImGui-header-free).
+// Declared at global scope so it names ImGui's ::ImFont, not a namespace-local
+// distinct type.
 struct ImFont;
+
+namespace SmoothGas::RenderHook {
 
 using LogCallback =
     std::function<void(const char *level, const std::string &message)>;
